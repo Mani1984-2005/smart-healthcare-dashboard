@@ -1,9 +1,11 @@
 # =============================================================================
-# Medicare Pro — Production Compose Stack
-# Use for single-host / staging deployments. For multi-node, hospital-scale
-# deployments, use deploy/k8s instead (see docs/DEPLOYMENT.md).
+# Medicare Pro — Enterprise Pilot Compose Stack (Phase 4.7)
+# Single-hospital pilot / staging deployment with isolated private clinical
+# document storage, readiness probes, migration job, and backup profile.
 #
+#   docker compose --env-file .env.production --profile migrate run --rm migrate
 #   docker compose --env-file .env.production up -d --build
+#   docker compose --env-file .env.production --profile backup run --rm pg-backup
 # =============================================================================
 name: medicare-pro
 
@@ -23,9 +25,6 @@ services:
       timeout: 5s
       retries: 5
     networks: [backend-net]
-    # No ports published by default — DB is only reachable inside the
-    # compose network. Uncomment for local debugging only:
-    # ports: ["5432:5432"]
 
   backend:
     build:
@@ -45,25 +44,39 @@ services:
       PGPASSWORD: ${PGPASSWORD:?PGPASSWORD is required}
       PGDATABASE: ${PGDATABASE:-medicare_pro}
       UPLOAD_DIR: /data/uploads
+      PRIVATE_STORAGE_DIR: /data/private-prescription-uploads
       MAX_FILE_SIZE_MB: ${MAX_FILE_SIZE_MB:-15}
+      OCR_ENGINE: ${OCR_ENGINE:-paddleocr}
+      PADDLEOCR_URL: ${PADDLEOCR_URL:-}
+      PADDLEOCR_API_TOKEN: ${PADDLEOCR_API_TOKEN:-}
+      OCR_FALLBACK_TO_TESSERACT: ${OCR_FALLBACK_TO_TESSERACT:-false}
       OCR_LANG: ${OCR_LANG:-eng}
-      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
-      KEYCLOAK_BASE_URL: ${KEYCLOAK_BASE_URL:-}
-      KEYCLOAK_REALM: ${KEYCLOAK_REALM:-}
-      KEYCLOAK_CLIENT_ID: ${KEYCLOAK_CLIENT_ID:-}
+      AUTH_ENABLED: ${AUTH_ENABLED:-true}
+      STRICT_TENANT_ISOLATION: ${STRICT_TENANT_ISOLATION:-false}
+      KEYCLOAK_ISSUER: ${KEYCLOAK_ISSUER:-}
+      KEYCLOAK_AUDIENCE: ${KEYCLOAK_AUDIENCE:-medicare-pro-api}
+      KEYCLOAK_JWKS_URI: ${KEYCLOAK_JWKS_URI:?KEYCLOAK_JWKS_URI is required in production}
+      CLINICAL_ASSISTANT_PROVIDER: ${CLINICAL_ASSISTANT_PROVIDER:-rule-based}
+      MEDGEMMA_API_URL: ${MEDGEMMA_API_URL:-}
+      MEDGEMMA_API_KEY: ${MEDGEMMA_API_KEY:-}
+      MEDGEMMA_MODEL: ${MEDGEMMA_MODEL:-google/medgemma-4b-it}
+      MEDGEMMA_TIMEOUT_MS: ${MEDGEMMA_TIMEOUT_MS:-15000}
+      REQUEST_TIMEOUT_MS: ${REQUEST_TIMEOUT_MS:-30000}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
     volumes:
       - uploads:/data/uploads
+      - private_uploads:/data/private-prescription-uploads
     networks: [backend-net, frontend-net]
     healthcheck:
-      test: ["CMD", "node", "-e", "require('http').get('http://127.0.0.1:5000/api/health',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5000/api/health/ready').then(r=>process.exit(r.status===200?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
       timeout: 5s
       retries: 3
 
   frontend:
     build:
-      context: ./frontend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: ./frontend/Dockerfile
       args:
         VITE_API_BASE_URL: ${VITE_API_BASE_URL:-/api}
     restart: unless-stopped
@@ -90,15 +103,35 @@ services:
       PGPASSWORD: ${PGPASSWORD:?PGPASSWORD is required}
       PGDATABASE: ${PGDATABASE:-medicare_pro}
     networks: [backend-net]
-    profiles: ["migrate"] # run on demand: docker compose --profile migrate run --rm migrate
+    profiles: ["migrate"]
+
+  pg-backup:
+    image: postgres:16-alpine
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGPORT: 5432
+      PGUSER: ${PGUSER:-medicare_app}
+      PGPASSWORD: ${PGPASSWORD:?PGPASSWORD is required}
+      PGDATABASE: ${PGDATABASE:-medicare_pro}
+    volumes:
+      - pgbackups:/backups
+      - ./scripts:/scripts:ro
+    entrypoint: ["/bin/sh", "/scripts/backup-postgres.sh"]
+    networks: [backend-net]
+    profiles: ["backup"]
 
 networks:
   backend-net:
     driver: bridge
-    internal: true # DB + migrate are not reachable from outside the host
+    internal: true
   frontend-net:
     driver: bridge
 
 volumes:
   pgdata:
   uploads:
+  private_uploads:
+  pgbackups:

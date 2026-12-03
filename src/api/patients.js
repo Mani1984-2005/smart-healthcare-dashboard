@@ -33,24 +33,37 @@ export function buildPatientPayload(patientData) {
   };
 }
 
-export async function fetchPatients(params = {}) {
-  const { data } = await apiClient.get('/patients', { params });
+export async function fetchPatients(params = {}, config = {}) {
+  const { data } = await apiClient.get('/patients', { ...config, params });
   return data;
 }
 
-export async function getPatient(id) {
-  const { data } = await apiClient.get(`/patients/${id}`);
+export async function getPatient(id, config = {}) {
+  const { data } = await apiClient.get(`/patients/${id}`, config);
   return data;
 }
 
-export async function createPatient(patientData) {
+export async function createPatient(patientData, config = {}) {
   const payload = buildPatientPayload(patientData);
-  const { data } = await apiClient.post('/patients', payload);
+  const { data } = await apiClient.post('/patients', payload, config);
   return data;
 }
 
-export async function updatePatient(id, patientData) {
+export async function updatePatient(id, patientData, config = {}) {
   const payload = buildPatientPayload(patientData);
-  const { data } = await apiClient.patch(`/patients/${id}`, payload);
+  const { data } = await apiClient.patch(`/patients/${id}`, payload, config);
   return data;
+}
+
+export async function deletePatient(id, config = {}) {
+  const { data } = await apiClient.delete(`/patients/${id}`, config);
+  return data;
+}
+
+export function buildPatientsExportUrl(format = 'csv', params = {}) {
+  const safeFormat = format === 'json' ? 'json' : 'csv';
+  const query = new URLSearchParams({ format: safeFormat });
+  if (params.search) query.set('search', String(params.search));
+  if (params.isActive !== undefined) query.set('isActive', String(params.isActive));
+  return `/api/patients/export?${query.toString()}`;
 }

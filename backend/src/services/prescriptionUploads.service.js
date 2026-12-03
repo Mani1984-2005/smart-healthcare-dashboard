@@ -38,12 +38,50 @@ const UPDATABLE_COLUMNS = {
   image_height: 'image_height',
 };
 
+let dbRunner = pool;
+
+/**
+ * Test seam for substituting the PostgreSQL pool in deterministic unit /
+ * concurrency tests without opening live DB connections. Production default
+ * is always the real `pool`.
+ */
+export function __setDbRunnerForTests(runner) {
+  dbRunner = runner || pool;
+}
+
+// Process-local serialization queue per SHA-256 checksum. Complements PostgreSQL
+// transaction-scoped advisory locks (`pg_advisory_xact_lock`) so concurrent
+// duplicate submissions serialize deterministically both inside a single Node
+// process and across multiple backend instances sharing PostgreSQL.
+const checksumQueues = new Map();
+
+export async function withUploadDedupeLock(checksumSha256, fn) {
+  if (!checksumSha256) return fn();
+  const prev = checksumQueues.get(checksumSha256) || Promise.resolve();
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const chained = prev.then(() => gate);
+  checksumQueues.set(checksumSha256, chained);
+
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (checksumQueues.get(checksumSha256) === chained) {
+      checksumQueues.delete(checksumSha256);
+    }
+  }
+}
+
 /**
  * Runs `fn(client)` inside a transaction. Always rolls back on failure and
  * ALWAYS releases the client.
  */
 export async function withTransaction(fn) {
-  const client = await pool.connect();
+  const client = await dbRunner.connect();
   try {
     await client.query('BEGIN');
     const result = await fn(client);
@@ -59,6 +97,31 @@ export async function withTransaction(fn) {
   } finally {
     client.release();
   }
+}
+
+/**
+ * Acquires a PostgreSQL transaction-scoped advisory lock derived from the
+ * document's SHA-256 checksum. Serializes concurrent duplicate uploads safely
+ * without requiring DDL/schema changes until the proposed partial unique index
+ * migration is approved and applied.
+ */
+export async function acquireChecksumAdvisoryLock(client, checksumSha256) {
+  await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+    `prescription_upload:${checksumSha256}`,
+  ]);
+}
+
+export async function findActiveUploadByChecksum(checksumSha256, { client = null } = {}) {
+  if (!checksumSha256) return null;
+  const runner = client || dbRunner;
+  const result = await runner.query(
+    `SELECT * FROM prescription_uploads
+     WHERE checksum_sha256 = $1 AND deleted_at IS NULL
+     ORDER BY created_at ASC
+     LIMIT 1`,
+    [checksumSha256]
+  );
+  return result.rows[0] || null;
 }
 
 export async function insertUpload(client, fields) {
@@ -102,7 +165,7 @@ export async function updateUpload(id, fields, client = null) {
   const sets = entries.map(([key], i) => `${UPDATABLE_COLUMNS[key]} = $${i + 2}`);
   const values = [id, ...entries.map(([, value]) => value)];
 
-  const runner = client || pool;
+  const runner = client || dbRunner;
   const result = await runner.query(
     `UPDATE prescription_uploads SET ${sets.join(', ')} WHERE id = $1 RETURNING *`,
     values
@@ -111,13 +174,206 @@ export async function updateUpload(id, fields, client = null) {
 }
 
 export async function getUploadById(id, { includeDeleted = false, client = null } = {}) {
-  const runner = client || pool;
+  const runner = client || dbRunner;
   const result = await runner.query(
     `SELECT * FROM prescription_uploads
      WHERE id = $1${includeDeleted ? '' : ' AND deleted_at IS NULL'}`,
     [id]
   );
   return result.rows[0] || null;
+}
+
+export async function getUploadAuditEntries(uploadId, { client = null } = {}) {
+  const runner = client || dbRunner;
+  const result = await runner.query(
+    `SELECT id, upload_id, action, details, actor_label, ip_address, user_agent, created_at
+     FROM prescription_upload_audit
+     WHERE upload_id = $1
+     ORDER BY created_at ASC, id ASC`,
+    [uploadId]
+  );
+  return result.rows;
+}
+
+export const WORKFLOW_STATES = Object.freeze({
+  UPLOADED: 'uploaded',
+  PROCESSING: 'processing',
+  OCR_COMPLETED: 'ocr_completed',
+  REVIEW_REQUIRED: 'review_required',
+  PHARMACIST_VERIFIED: 'pharmacist_verified',
+  REJECTED: 'rejected',
+  PROCESSING_FAILED: 'processing_failed',
+});
+
+export const WORKFLOW_STATE_LABELS = Object.freeze({
+  [WORKFLOW_STATES.UPLOADED]: 'Uploaded',
+  [WORKFLOW_STATES.PROCESSING]: 'Processing',
+  [WORKFLOW_STATES.OCR_COMPLETED]: 'OCR Completed',
+  [WORKFLOW_STATES.REVIEW_REQUIRED]: 'Review Required',
+  [WORKFLOW_STATES.PHARMACIST_VERIFIED]: 'Pharmacist Verified',
+  [WORKFLOW_STATES.REJECTED]: 'Rejected',
+  [WORKFLOW_STATES.PROCESSING_FAILED]: 'Processing Failed',
+});
+
+/**
+ * Extracts the latest persisted structured extraction payload from the upload's
+ * audit trail (stored without mutating ocr_schema.sql).
+ */
+export function extractPersistedExtractionFromAudit(auditRows = []) {
+  for (let i = auditRows.length - 1; i >= 0; i -= 1) {
+    const row = auditRows[i];
+    if (row.action === 'EXTRACTION_COMPLETED' && row.details?.extraction) {
+      return row.details.extraction;
+    }
+  }
+  return null;
+}
+
+/**
+ * Extracts persisted preprocessing, medicine matching, and confidence payloads
+ * stored inside the EXTRACTION_COMPLETED audit entry (no schema migration required).
+ */
+export function extractPersistedIntelligenceFromAudit(auditRows = []) {
+  for (let i = auditRows.length - 1; i >= 0; i -= 1) {
+    const row = auditRows[i];
+    if (row.action === 'EXTRACTION_COMPLETED' && row.details) {
+      return {
+        preprocessing: row.details.preprocessing || null,
+        medicineMatching: row.details.medicineMatching || null,
+        confidenceSummary: row.details.confidenceSummary || null,
+      };
+    }
+  }
+  return { preprocessing: null, medicineMatching: null, confidenceSummary: null };
+}
+
+/**
+ * Derives the explicit Pharmacist Verification workflow state from existing DB
+ * status, audit-backed review summary, and confidence escalation state without
+ * altering ocr_schema.sql CHECK constraints.
+ */
+export function deriveWorkflowState(uploadRow, reviewSummary = null, confidenceSummary = null) {
+  const dbStatus = uploadRow?.status || 'uploaded';
+  if (dbStatus === 'ocr_failed') {
+    return {
+      workflowState: WORKFLOW_STATES.PROCESSING_FAILED,
+      workflowLabel: WORKFLOW_STATE_LABELS[WORKFLOW_STATES.PROCESSING_FAILED],
+    };
+  }
+  if (dbStatus === 'preprocessing' || dbStatus === 'ocr_running') {
+    return {
+      workflowState: WORKFLOW_STATES.PROCESSING,
+      workflowLabel: WORKFLOW_STATE_LABELS[WORKFLOW_STATES.PROCESSING],
+    };
+  }
+  if (dbStatus === 'uploaded') {
+    return {
+      workflowState: WORKFLOW_STATES.UPLOADED,
+      workflowLabel: WORKFLOW_STATE_LABELS[WORKFLOW_STATES.UPLOADED],
+    };
+  }
+
+  // OCR completed — check pharmacist review outcome
+  if (reviewSummary?.status === 'rejected') {
+    return {
+      workflowState: WORKFLOW_STATES.REJECTED,
+      workflowLabel: WORKFLOW_STATE_LABELS[WORKFLOW_STATES.REJECTED],
+    };
+  }
+  if (reviewSummary?.status === 'accepted' || reviewSummary?.reviewed === true) {
+    return {
+      workflowState: WORKFLOW_STATES.PHARMACIST_VERIFIED,
+      workflowLabel: WORKFLOW_STATE_LABELS[WORKFLOW_STATES.PHARMACIST_VERIFIED],
+    };
+  }
+  if (
+    confidenceSummary?.hasEscalations ||
+    confidenceSummary?.requiresPharmacistReview ||
+    reviewSummary?.status === 'in_review' ||
+    reviewSummary?.status === 'corrected'
+  ) {
+    return {
+      workflowState: WORKFLOW_STATES.REVIEW_REQUIRED,
+      workflowLabel: WORKFLOW_STATE_LABELS[WORKFLOW_STATES.REVIEW_REQUIRED],
+    };
+  }
+
+  return {
+    workflowState: WORKFLOW_STATES.OCR_COMPLETED,
+    workflowLabel: WORKFLOW_STATE_LABELS[WORKFLOW_STATES.OCR_COMPLETED],
+  };
+}
+
+/**
+ * Reconstructs human review status, reviewer metadata, rejection reason, and
+ * corrected values strictly from the immutable audit trail. Machine-extracted
+ * raw_ocr_text is never overwritten.
+ */
+export function buildReviewSummaryFromAudit(auditRows = []) {
+  const summary = {
+    status: 'pending_review',
+    reviewed: false,
+    rejected: false,
+    rejectionReason: null,
+    reviewer: null,
+    reviewedAt: null,
+    reviewedText: null,
+    correctedFields: null,
+    confirmedUncertainFields: false,
+    note: null,
+    correctionCount: 0,
+    readyForDispensingHandoff: false,
+  };
+
+  for (const row of auditRows) {
+    const details = row.details || {};
+    if (row.action === 'REVIEW_STARTED') {
+      if (summary.status === 'pending_review') {
+        summary.status = 'in_review';
+      }
+      summary.reviewer = row.actor_label || summary.reviewer;
+      summary.reviewedAt = row.created_at || summary.reviewedAt;
+    } else if (row.action === 'FIELDS_CORRECTED') {
+      if (summary.status !== 'accepted' && summary.status !== 'rejected') {
+        summary.status = 'corrected';
+      }
+      summary.correctedFields = details.correctedFields || summary.correctedFields;
+      summary.correctionCount += Number(details.changedFieldCount || 1);
+      summary.reviewer = row.actor_label || summary.reviewer;
+      summary.reviewedAt = row.created_at || summary.reviewedAt;
+    } else if (row.action === 'REVIEW_REJECTED') {
+      summary.status = 'rejected';
+      summary.reviewed = false;
+      summary.rejected = true;
+      summary.readyForDispensingHandoff = false;
+      summary.rejectionReason = details.rejectionReason || details.note || 'Rejected during pharmacist review';
+      summary.note = details.note ?? summary.rejectionReason;
+      summary.reviewer = row.actor_label || summary.reviewer;
+      summary.reviewedAt = row.created_at || summary.reviewedAt;
+    } else if (row.action === 'REVIEW_ACCEPTED' || row.action === 'OCR_REVIEWED') {
+      const explicitStatus = details.reviewStatus;
+      summary.status = explicitStatus || 'accepted';
+      summary.reviewed = summary.status === 'accepted' || row.action === 'OCR_REVIEWED';
+      summary.rejected = summary.status === 'rejected';
+      summary.readyForDispensingHandoff = summary.status === 'accepted';
+      summary.reviewer = row.actor_label || summary.reviewer;
+      summary.reviewedAt = row.created_at || summary.reviewedAt;
+      if (typeof details.reviewedText === 'string') {
+        summary.reviewedText = details.reviewedText;
+      }
+      if (details.correctedFields) {
+        summary.correctedFields = details.correctedFields;
+      }
+      if (typeof details.confirmedUncertainFields === 'boolean') {
+        summary.confirmedUncertainFields = details.confirmedUncertainFields;
+      }
+      if (details.note !== undefined) {
+        summary.note = details.note;
+      }
+    }
+  }
+
+  return summary;
 }
 
 /**
@@ -149,13 +405,13 @@ export async function listUploads({
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
 
   const [rows, count] = await Promise.all([
-    pool.query(
+    dbRunner.query(
       `SELECT * FROM prescription_uploads ${whereSql}
        ORDER BY created_at DESC
        LIMIT $${values.length + 1} OFFSET $${values.length + 2}`,
       [...values, limit, offset]
     ),
-    pool.query(
+    dbRunner.query(
       `SELECT COUNT(*)::int AS total FROM prescription_uploads ${whereSql}`,
       values
     ),
@@ -164,7 +420,7 @@ export async function listUploads({
   return { rows: rows.rows, total: count.rows[0].total };
 }
 
-export async function softDeleteUpload(id) {
+export async function softDeleteUpload(id, auditCtx = {}) {
   return withTransaction(async (client) => {
     const existing = await client.query(
       `SELECT id, original_filename, deleted_at FROM prescription_uploads
@@ -192,6 +448,9 @@ export async function softDeleteUpload(id) {
       uploadId: id,
       action: 'UPLOAD_SOFT_DELETED',
       details: { originalFilename: existing.rows[0].original_filename },
+      actorLabel: auditCtx.actorLabel ?? null,
+      ipAddress: auditCtx.ipAddress ?? null,
+      userAgent: auditCtx.userAgent ?? null,
     });
 
     return { found: true, row: updated.rows[0] };
@@ -223,17 +482,29 @@ export async function insertAuditEntry(
 }
 
 /**
- * Best-effort audit write outside a transaction — logging must never
- * break the primary flow. Errors are logged, never thrown.
+ * Strict audit write outside a transaction — throws if the audit record
+ * cannot be persisted so critical compliance/review events never fail silently.
+ */
+export async function recordAuditStrict(entry) {
+  await insertAuditEntry(dbRunner, entry);
+}
+
+/**
+ * Non-fatal audit write for secondary pipeline telemetry — logs clearly AND
+ * returns `{ ok, error }` so callers can surface audit warnings instead of
+ * silently hiding audit failures.
  */
 export async function recordAuditSafe(entry) {
   try {
-    await insertAuditEntry(pool, entry);
+    await insertAuditEntry(dbRunner, entry);
+    return { ok: true };
   } catch (err) {
     logger.error('Failed to record prescription upload audit entry', {
+      uploadId: entry.uploadId,
       action: entry.action,
       error: err.message,
     });
+    return { ok: false, error: err.message };
   }
 }
 

@@ -1,12 +1,14 @@
 
+import fs from 'fs';
+import fsPromises from 'fs/promises';
 import path from 'path';
 import pool from '../config/db.js';
+import { UPLOAD_ROOT_DIR } from '../middleware/upload.js';
 import { AppError } from '../utils/AppError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { logger } from '../utils/logger.js';
 import {
   computeChecksum,
-  toPublicPath,
   safeDelete,
 } from '../services/storage.service.js';
 import {
@@ -21,6 +23,30 @@ import {
   recordAudit,
   auditContextFromRequest,
 } from '../services/audit.service.js';
+import { sniffFileContent } from '../services/privateStorage.service.js';
+import { assertTenantOwnership } from '../services/tenantGuard.service.js';
+import {
+  MAX_EXPORT_RECORDS,
+  resolveExportFormat,
+  toCsv,
+  toJsonBackup,
+  sendExportResponse,
+} from '../utils/dataExport.js';
+
+const PRESCRIPTION_EXPORT_COLUMNS = [
+  { key: 'id', header: 'ID' },
+  { key: 'originalFilename', header: 'Original Filename' },
+  { key: 'uploadSource', header: 'Upload Source' },
+  { key: 'mimeType', header: 'MIME Type' },
+  { key: 'fileSizeBytes', header: 'File Size (Bytes)' },
+  { key: 'status', header: 'Status' },
+  { key: 'ocrConfidence', header: 'OCR Confidence' },
+  { key: 'ocrEngine', header: 'OCR Engine' },
+  { key: 'ocrLanguage', header: 'OCR Language' },
+  { key: 'rawOcrText', header: 'Extracted Text' },
+  { key: 'createdAt', header: 'Created At' },
+  { key: 'updatedAt', header: 'Updated At' },
+];
 
 const SYSTEM_USER_ID = '00000000-0000-0000-0000-000000000001';
 
@@ -34,7 +60,19 @@ export const uploadPrescription = asyncHandler(async (req, res) => {
   const { uploadSource } = req.body;
   const auditCtx = auditContextFromRequest(req);
 
+  // Verify actual file magic bytes rather than trusting browser-supplied MIME types
+  const detectedMime = await sniffFileContent(file.path);
+  const isHeic = file.mimetype === 'image/heic' || file.mimetype === 'image/heif';
+  if (!detectedMime && !isHeic) {
+    await safeDelete(file.path);
+    throw AppError.unsupportedMedia(
+      'Uploaded file signature does not match a supported image or PDF document.'
+    );
+  }
+
   const checksum = await computeChecksum(file.path);
+
+  const actorUserId = req.user?.id || SYSTEM_USER_ID;
 
   // 1. Persist the initial uploaded record.
   const insertResult = await pool.query(
@@ -44,7 +82,7 @@ export const uploadPrescription = asyncHandler(async (req, res) => {
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'uploaded')
      RETURNING *`,
     [
-      SYSTEM_USER_ID,
+      actorUserId,
       file.originalname,
       file.filename,
       file.path,
@@ -58,6 +96,7 @@ export const uploadPrescription = asyncHandler(async (req, res) => {
   let prescription = insertResult.rows[0];
 
   await recordAudit({
+    userId: actorUserId,
     prescriptionId: prescription.id,
     action: 'FILE_UPLOADED',
     details: {
@@ -239,6 +278,44 @@ export const listPrescriptions = asyncHandler(async (req, res) => {
 });
 
 /**
+ * GET /api/prescriptions/export?format=csv|json
+ * Exports prescription records as CSV or JSON for offline backup.
+ */
+export const exportPrescriptions = asyncHandler(async (req, res) => {
+  const format = resolveExportFormat(req.query.format || 'csv');
+  const rows = await pool.query(
+    `SELECT * FROM prescriptions
+     ORDER BY created_at DESC
+     LIMIT $1`,
+    [MAX_EXPORT_RECORDS]
+  );
+
+  const records = rows.rows.map(serializePrescription);
+
+  await recordAudit({
+    userId: req.user?.id,
+    action: 'PRESCRIPTION_EXPORTED',
+    details: { format, recordCount: records.length },
+    ...auditContextFromRequest(req),
+  });
+
+  const payload =
+    format === 'json'
+      ? toJsonBackup({
+          resource: 'prescriptions',
+          records,
+          filters: { limit: MAX_EXPORT_RECORDS },
+        })
+      : toCsv(records, PRESCRIPTION_EXPORT_COLUMNS);
+
+  sendExportResponse(res, {
+    prefix: 'medicare-prescriptions-backup',
+    format,
+    payload,
+  });
+});
+
+/**
  * GET /api/prescriptions/:id
  */
 export const getPrescription = asyncHandler(async (req, res) => {
@@ -252,6 +329,7 @@ export const getPrescription = asyncHandler(async (req, res) => {
   if (result.rows.length === 0) {
     throw AppError.notFound('Prescription not found');
   }
+  assertTenantOwnership(req, result.rows[0], 'prescription record');
 
   await recordAudit({
     prescriptionId: id,
@@ -282,6 +360,7 @@ export const deletePrescription = asyncHandler(async (req, res) => {
   }
 
   const record = result.rows[0];
+  assertTenantOwnership(req, record, 'prescription record');
 
   await pool.query(
     `DELETE FROM prescriptions WHERE id = $1`,
@@ -316,6 +395,12 @@ export const deletePrescription = asyncHandler(async (req, res) => {
 export const getPrescriptionAuditTrail = asyncHandler(async (req, res) => {
   const { id } = req.params;
 
+  const existing = await pool.query(`SELECT id, hospital_id FROM prescriptions WHERE id = $1`, [id]);
+  if (existing.rows.length === 0) {
+    throw AppError.notFound('Prescription not found');
+  }
+  assertTenantOwnership(req, existing.rows[0], 'prescription audit trail');
+
   const result = await pool.query(
     `SELECT id, action, details, ip_address, user_agent, created_at
      FROM audit_logs
@@ -330,6 +415,59 @@ export const getPrescriptionAuditTrail = asyncHandler(async (req, res) => {
   });
 });
 
+/**
+ * GET /api/prescriptions/:id/document
+ * Streams the original prescription file through authentication & RBAC,
+ * enforcing strict path confinement inside UPLOAD_ROOT_DIR.
+ */
+export const getPrescriptionDocument = asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const result = await pool.query(`SELECT * FROM prescriptions WHERE id = $1`, [id]);
+
+  if (result.rows.length === 0) {
+    throw AppError.notFound('Prescription not found');
+  }
+
+  const row = result.rows[0];
+  assertTenantOwnership(req, row, 'prescription document');
+  const baseName = path.basename(String(row.stored_filename || ''));
+  if (!baseName || baseName !== row.stored_filename || baseName.includes('..')) {
+    throw AppError.badRequest('Invalid stored document reference');
+  }
+
+  const resolvedRoot = path.resolve(UPLOAD_ROOT_DIR);
+  const absolutePath = path.resolve(resolvedRoot, baseName);
+  if (!absolutePath.startsWith(resolvedRoot + path.sep)) {
+    throw AppError.badRequest('Invalid stored document path');
+  }
+
+  try {
+    const stat = await fsPromises.stat(absolutePath);
+    if (!stat.isFile()) {
+      throw AppError.notFound('Stored prescription file is unavailable');
+    }
+  } catch (err) {
+    if (err instanceof AppError) throw err;
+    throw AppError.notFound('Stored prescription file is unavailable');
+  }
+
+  const safeName = /^[A-Za-z0-9._-]+$/.test(row.original_filename || '')
+    ? row.original_filename
+    : `prescription-${row.id}`;
+
+  res.setHeader('Content-Type', row.mime_type || 'application/octet-stream');
+  res.setHeader('Content-Disposition', `inline; filename="${safeName}"`);
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+
+  await new Promise((resolve, reject) => {
+    const stream = fs.createReadStream(absolutePath);
+    stream.on('error', () => reject(AppError.internal('Failed to stream document')));
+    stream.on('end', resolve);
+    stream.pipe(res);
+  });
+});
+
 // ---------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------
@@ -338,10 +476,9 @@ function serializePrescription(row) {
   return {
     id: row.id,
     originalFilename: row.original_filename,
-    fileUrl: toPublicPath(row.file_path),
-    preprocessedUrl: row.preprocessed_path
-      ? toPublicPath(row.preprocessed_path)
-      : null,
+    fileUrl: `/api/prescriptions/${row.id}/document`,
+    documentUrl: `/api/prescriptions/${row.id}/document`,
+    preprocessedUrl: null,
     fileSizeBytes: Number(row.file_size_bytes),
     mimeType: row.mime_type,
     uploadSource: row.upload_source,

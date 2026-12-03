@@ -7,7 +7,14 @@ import { logger } from '../utils/logger.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 async function migrate() {
-  const schemaFiles = ['schema.sql', 'schema_ai.sql', 'schema_enterprise.sql', 'schema_workflow.sql'];
+  const schemaFiles = [
+    'schema.sql',
+    'schema_ai.sql',
+    'schema_enterprise.sql',
+    'schema_workflow.sql',
+    'ocr_schema.sql',
+    'schema_multitenant.sql',
+  ];
 
   const client = await pool.connect();
   try {

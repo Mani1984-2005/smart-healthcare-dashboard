@@ -3,7 +3,7 @@ BEGIN;
 
 -- =====================================================
 -- MEDICARE PRO: ISOLATED PRESCRIPTION OCR STORAGE
--- Compatible with existing INTEGER patient/doctor IDs
+-- Compatible with canonical UUID patients(id) and users(id)
 -- Does not modify existing prescription tables
 -- =====================================================
 
@@ -11,11 +11,11 @@ BEGIN;
 CREATE TABLE IF NOT EXISTS public.prescription_uploads (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
 
-    patient_id INTEGER
+    patient_id UUID
         REFERENCES public.patients(id) ON DELETE SET NULL,
 
-    doctor_id INTEGER
-        REFERENCES public.doctors(id) ON DELETE SET NULL,
+    doctor_id UUID
+        REFERENCES public.users(id) ON DELETE SET NULL,
 
     original_filename TEXT NOT NULL,
     stored_filename TEXT NOT NULL,

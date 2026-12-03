@@ -9,6 +9,8 @@ import multer from 'multer';
 import { env } from '../config/env.js';
 import { AppError } from '../utils/AppError.js';
 import { ocrAccess } from '../middleware/ocrAccess.js';
+import { requirePermission, requireAnyPermission } from '../middleware/authorize.js';
+import { PERMISSIONS } from '../config/roles.js';
 import {
   validateUuidParam,
   validatePagination,
@@ -20,11 +22,14 @@ import {
 import {
   createUpload,
   listUploadsHandler,
+  exportUploads,
   getUpload,
   getUploadAudit,
   deleteUpload,
   submitReview,
   getUploadDocument,
+  searchCatalogueHandler,
+  rematchMedicinesHandler,
 } from '../controllers/prescriptionUploads.controller.js';
 
 const ALLOWED_DECLARED_TYPES = new Set([
@@ -75,12 +80,30 @@ const router = Router();
 // OIDC-enforced when AUTH_ENABLED=true, development-only otherwise).
 router.use(ocrAccess);
 
-router.post('/', uploadOcr.single('prescription'), createUpload);
-router.get('/', validatePagination, listUploadsHandler);
-router.get('/:id/document', validateUuidParam('id'), getUploadDocument);
-router.get('/:id/audit', validateUuidParam('id'), getUploadAudit);
-router.get('/:id', validateUuidParam('id'), getUpload);
-router.post('/:id/review', validateUuidParam('id'), submitReview);
-router.delete('/:id', validateUuidParam('id'), deleteUpload);
+router.post(
+  '/',
+  requireAnyPermission(PERMISSIONS.PRESCRIPTION_WRITE, PERMISSIONS.PHARMACY_DISPENSE),
+  uploadOcr.single('prescription'),
+  createUpload
+);
+router.get('/catalogue', requirePermission(PERMISSIONS.PRESCRIPTION_READ), searchCatalogueHandler);
+router.get('/export', requirePermission(PERMISSIONS.PRESCRIPTION_READ), exportUploads);
+router.get('/', requirePermission(PERMISSIONS.PRESCRIPTION_READ), validatePagination, listUploadsHandler);
+router.get('/:id/document', requirePermission(PERMISSIONS.PRESCRIPTION_READ), validateUuidParam('id'), getUploadDocument);
+router.get('/:id/audit', requirePermission(PERMISSIONS.PRESCRIPTION_READ), validateUuidParam('id'), getUploadAudit);
+router.get('/:id', requirePermission(PERMISSIONS.PRESCRIPTION_READ), validateUuidParam('id'), getUpload);
+router.post(
+  '/:id/match',
+  requireAnyPermission(PERMISSIONS.PRESCRIPTION_WRITE, PERMISSIONS.PHARMACY_DISPENSE),
+  validateUuidParam('id'),
+  rematchMedicinesHandler
+);
+router.post(
+  '/:id/review',
+  requireAnyPermission(PERMISSIONS.PRESCRIPTION_WRITE, PERMISSIONS.PHARMACY_DISPENSE),
+  validateUuidParam('id'),
+  submitReview
+);
+router.delete('/:id', requirePermission(PERMISSIONS.PRESCRIPTION_WRITE), validateUuidParam('id'), deleteUpload);
 
 export default router;

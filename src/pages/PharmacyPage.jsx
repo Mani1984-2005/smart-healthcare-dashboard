@@ -12,6 +12,7 @@ import AlertSection from "../components/pharmacy/AlertSection";
 import MedicinesPage from "./MedicinesPage";
 import PharmacyInventoryPage from "./PharmacyInventoryPage";
 import PrescriptionPage from "./pharmacy/PrescriptionPage";
+import PrescriptionOcrWorkspace from "../components/pharmacy/ocr/PrescriptionOcrWorkspace";
 import {
   STORAGE_KEY,
   CATEGORIES,
@@ -46,6 +47,7 @@ export default function PharmacyPage({ darkMode, initialTab }) {
   const [toast, setToast] = useState(null);
   const [viewingMedicine, setViewingMedicine] = useState(null);
   const [dismissedAlerts, setDismissedAlerts] = useState([]);
+  const [verifiedOcrDraft, setVerifiedOcrDraft] = useState(null);
 
   useEffect(() => {
     if (initialTab) {
@@ -217,7 +219,14 @@ export default function PharmacyPage({ darkMode, initialTab }) {
     { id: "medicines", label: "Medicine Catalogue", icon: "💊" },
     { id: "inventory", label: "Inventory Management", icon: "📦" },
     { id: "dispensing", label: "Dispensing & Prescriptions", icon: "📝" },
+    { id: "ocr", label: "Prescription OCR", icon: "🔬" },
   ];
+
+  const handleHandoffVerifiedPrescription = (verifiedDraft) => {
+    setVerifiedOcrDraft(verifiedDraft);
+    handleTabChange("dispensing");
+    showToast("Pharmacist-verified draft loaded into Dispensing for final review & issuance.", "success");
+  };
 
   return (
     <div className={`min-h-screen ${darkMode ? "bg-slate-950 text-white" : "bg-slate-50 text-slate-900"}`}>
@@ -472,7 +481,21 @@ export default function PharmacyPage({ darkMode, initialTab }) {
         {/* TAB 4: DISPENSING & PRESCRIPTIONS */}
         {activeTab === "dispensing" && (
           <div className="rounded-2xl">
-            <PrescriptionPage darkMode={darkMode} />
+            <PrescriptionPage
+              darkMode={darkMode}
+              verifiedOcrDraft={verifiedOcrDraft}
+              onConsumeVerifiedDraft={() => setVerifiedOcrDraft(null)}
+            />
+          </div>
+        )}
+
+        {/* TAB 5: PRESCRIPTION OCR & MEDICINE INTELLIGENCE */}
+        {activeTab === "ocr" && (
+          <div className="rounded-2xl">
+            <PrescriptionOcrWorkspace
+              pharmacyInventory={medicines}
+              onHandoffVerifiedPrescription={handleHandoffVerifiedPrescription}
+            />
           </div>
         )}
       </div>

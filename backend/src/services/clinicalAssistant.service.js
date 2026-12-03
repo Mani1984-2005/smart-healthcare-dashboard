@@ -1,16 +1,30 @@
 import { AppError } from '../utils/AppError.js';
 import { logger } from '../utils/logger.js';
-import * as sessionsRepo from '../repositories/clinicalAssistant.repository.js';
+import * as defaultSessionsRepo from '../repositories/clinicalAssistant.repository.js';
 import { findMedicinesInText, listAllMedicineNames } from './medicineLookup.service.js';
 import { detectInteractions, detectAllergyWarnings, detectContraindications } from './drugSafety.service.js';
+import {
+  MANDATORY_CLINICAL_AI_DISCLAIMER,
+  validateClinicalAiInput,
+} from './clinicalAiSafety.service.js';
+import { createMedGemmaProvider } from './medgemmaProvider.service.js';
+
+let sessionsRepo = defaultSessionsRepo;
+
+/**
+ * Test seam for substituting the PostgreSQL session repository in deterministic
+ * unit/integration tests without requiring a live Postgres instance.
+ */
+export function __setSessionsRepoForTests(repo) {
+  sessionsRepo = repo || defaultSessionsRepo;
+}
 
 /**
  * ClinicalAssistantProvider — the integration seam for a real AI clinical
- * decision-support system (an LLM behind an HL7 CDS Hooks-compatible
- * service, a vendor API, etc). Every provider implements `ask({ question,
- * context }) -> { answer, groundingRefs }`. The active provider is chosen
- * by CLINICAL_ASSISTANT_PROVIDER; new providers register themselves below
- * without touching the controller/routes/session-persistence layer.
+ * decision-support system (MedGemma, HL7 CDS Hooks-compatible service, etc.).
+ * Every provider implements `ask({ question, context }) -> { answer, groundingRefs, ... }`.
+ * The active provider is chosen by CLINICAL_ASSISTANT_PROVIDER; new providers
+ * register themselves below without touching the controller/routes/session layer.
  */
 const providers = new Map();
 
@@ -18,19 +32,19 @@ export function registerClinicalAssistantProvider(name, provider) {
   providers.set(name, provider);
 }
 
+export function listClinicalAssistantProviders() {
+  return [...providers.keys()];
+}
+
 /**
  * Default provider: deterministic, rule-based, and fully local. It reuses
  * the existing medicine-lookup and drug-safety engines so the assistant's
  * answers are grounded in the same data the rest of the app trusts, and
- * never fabricates a clinical claim. This is what ships out of the box;
- * swap in an LLM/vendor provider via registerClinicalAssistantProvider
- * once one is contracted, with zero changes to callers.
+ * never fabricates a clinical claim. Also serves as the safe fallback when
+ * MedGemma is unavailable, times out, or returns invalid/unsafe output.
  */
 registerClinicalAssistantProvider('rule-based', {
-  async ask({ question, context }) {
-    // Reuse the exact extracted-medicine shape the rest of the app relies
-    // on (medicineId/genericName/brandNames/allergyClass) so the shared
-    // drug-safety engine works unmodified.
+  async ask({ question, context = {} }) {
     const combinedText = [question, ...(context.currentMedicines || [])].join(' ');
     const medicines = findMedicinesInText(combinedText).map((m) => ({
       medicineId: m.medicine.id,
@@ -67,16 +81,44 @@ registerClinicalAssistantProvider('rule-based', {
         { type: 'allergyWarnings', count: allergyWarnings.length },
         { type: 'contraindications', count: contraindications.length },
         { type: 'knownMedicineCatalog', count: listAllMedicineNames().length },
+        { type: 'requiresHumanReview', value: true },
       ],
+      structuredAssessment: {
+        summary: parts.join(' '),
+        category: 'medication_safety',
+        confidenceLevel: 'medium',
+        uncertaintyIndicators: ['Deterministic rule-based catalog check; full clinical context requires clinician review.'],
+        evidencePoints: [
+          `Evaluated ${medicines.length} recognized medicine(s) against local drug safety catalog.`,
+        ],
+        cautions: [
+          ...(interactions.length ? [`${interactions.length} potential drug interaction(s) flagged.`] : []),
+          ...(allergyWarnings.length ? [`${allergyWarnings.length} allergy warning(s) flagged.`] : []),
+          ...(contraindications.length ? [`${contraindications.length} contraindication flag(s) flagged.`] : []),
+        ],
+        requiresHumanReview: true,
+        verificationStatus: 'unverified_suggestion',
+        disclaimer: MANDATORY_CLINICAL_AI_DISCLAIMER,
+      },
+      safetyFlags: ['rule_based_safety_check'],
+      requiresHumanReview: true,
+      verificationStatus: 'unverified_suggestion',
+      disclaimer: MANDATORY_CLINICAL_AI_DISCLAIMER,
     };
   },
 });
 
-function getProvider() {
-  const name = process.env.CLINICAL_ASSISTANT_PROVIDER || 'rule-based';
+// Register dedicated MedGemma clinical AI provider (explicitly activated only
+// when CLINICAL_ASSISTANT_PROVIDER=medgemma and MEDGEMMA_API_URL is configured).
+registerClinicalAssistantProvider('medgemma', createMedGemmaProvider());
+
+function getProviderEntry() {
+  const name = (process.env.CLINICAL_ASSISTANT_PROVIDER || 'rule-based').trim().toLowerCase();
   const provider = providers.get(name);
-  if (!provider) throw AppError.internal(`No clinical assistant provider registered as "${name}".`);
-  return provider;
+  if (!provider) {
+    throw AppError.internal(`No clinical assistant provider registered as "${name}".`);
+  }
+  return { name, provider };
 }
 
 export async function startSession({ prescriptionId, patientId, startedBy }) {
@@ -84,32 +126,107 @@ export async function startSession({ prescriptionId, patientId, startedBy }) {
 }
 
 export async function ask({ sessionId, question, context = {}, askedBy }) {
+  const validated = validateClinicalAiInput({ question, context });
+
   let session = sessionId ? await sessionsRepo.findSession(sessionId) : null;
   if (!session) {
     session = await startSession({
-      prescriptionId: context.prescriptionId,
-      patientId: context.patientId,
+      prescriptionId: validated.context.prescriptionId,
+      patientId: validated.context.patientId,
       startedBy: askedBy,
     });
   }
 
-  await sessionsRepo.insertMessage({ sessionId: session.id, role: 'user', content: question });
-
-  const provider = getProvider();
-  let result;
-  try {
-    result = await provider.ask({ question, context });
-  } catch (err) {
-    logger.error('Clinical assistant provider failed', { error: err.message });
-    throw AppError.internal('The clinical assistant provider is temporarily unavailable.');
-  }
-
-  const message = await sessionsRepo.insertMessage({
-    sessionId: session.id, role: 'assistant', content: result.answer,
-    provider: process.env.CLINICAL_ASSISTANT_PROVIDER || 'rule-based', groundingRefs: result.groundingRefs,
+  await sessionsRepo.insertMessage({
+    sessionId: session.id,
+    role: 'user',
+    content: validated.question,
   });
 
-  return { session, message };
+  const { name: requestedProvider, provider } = getProviderEntry();
+  let providerUsed = requestedProvider;
+  let fallbackUsed = false;
+  let fallbackCode = null;
+  let fallbackReason = null;
+  let result;
+
+  try {
+    result = await provider.ask({
+      question: validated.question,
+      context: validated.context,
+    });
+  } catch (err) {
+    const errorCode = err?.code || 'PROVIDER_ERROR';
+    logger.warn('Clinical assistant provider failed — evaluating safe fallback', {
+      requestedProvider,
+      errorCode,
+      error: err.message,
+    });
+
+    // Safe fallback to deterministic local rule-based engine when MedGemma
+    // fails, times out, or produces invalid/unsafe output — hospital workflows
+    // remain available without silently invoking any unapproved AI provider.
+    if (requestedProvider !== 'rule-based' && providers.has('rule-based')) {
+      fallbackUsed = true;
+      fallbackCode = errorCode;
+      fallbackReason = err.message;
+      providerUsed = 'rule-based';
+
+      const fallbackProvider = providers.get('rule-based');
+      result = await fallbackProvider.ask({
+        question: validated.question,
+        context: validated.context,
+      });
+
+      result = {
+        ...result,
+        groundingRefs: [
+          ...(result.groundingRefs || []),
+          { type: 'fallbackFrom', provider: requestedProvider, code: fallbackCode },
+        ],
+        safetyFlags: [
+          ...(result.safetyFlags || []),
+          'fallback_to_rule_based',
+          `fallback_reason:${fallbackCode}`,
+        ],
+      };
+    } else {
+      logger.error('Clinical assistant provider failed with no fallback available', {
+        requestedProvider,
+        error: err.message,
+      });
+      throw AppError.internal('The clinical assistant provider is temporarily unavailable.');
+    }
+  }
+
+  const persistedProviderLabel = fallbackUsed
+    ? `${providerUsed} (fallback from ${requestedProvider})`
+    : providerUsed;
+
+  const message = await sessionsRepo.insertMessage({
+    sessionId: session.id,
+    role: 'assistant',
+    content: result.answer,
+    provider: persistedProviderLabel,
+    groundingRefs: result.groundingRefs,
+  });
+
+  const metadata = {
+    requestedProvider,
+    providerUsed,
+    fallbackUsed,
+    fallbackCode,
+    fallbackReason,
+    requiresHumanReview: true,
+    verificationStatus: 'unverified_suggestion',
+    safetyDisclaimer: result.disclaimer || MANDATORY_CLINICAL_AI_DISCLAIMER,
+    safetyFlags: result.safetyFlags || [],
+    structuredAssessment: result.structuredAssessment || null,
+    deidentification: result.deidentification || null,
+    model: result.model || null,
+  };
+
+  return { session, message, metadata };
 }
 
 export async function getHistory(sessionId) {

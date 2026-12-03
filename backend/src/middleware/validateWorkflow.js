@@ -79,11 +79,25 @@ export function validateBiometricAuthVerify(req, res, next) {
 }
 
 export function validateClinicalAssistantQuery(req, res, next) {
-  const { question } = req.body || {};
+  const { question, sessionId, prescriptionId, patientId, patientName } = req.body || {};
   if (!question || typeof question !== 'string' || !question.trim()) {
     return next(AppError.badRequest('"question" is required.'));
   }
-  if (question.length > 2000) return next(AppError.badRequest('"question" must be under 2000 characters.'));
+  if (question.trim().length > 2000) {
+    return next(AppError.badRequest('"question" must be under 2000 characters.'));
+  }
+  if (sessionId !== undefined && sessionId !== null && sessionId !== '' && !UUID_RE.test(String(sessionId))) {
+    return next(AppError.badRequest('"sessionId" must be a valid UUID.'));
+  }
+  if (prescriptionId !== undefined && prescriptionId !== null && prescriptionId !== '' && !UUID_RE.test(String(prescriptionId))) {
+    return next(AppError.badRequest('"prescriptionId" must be a valid UUID.'));
+  }
+  if (patientId !== undefined && patientId !== null && patientId !== '' && !UUID_RE.test(String(patientId))) {
+    return next(AppError.badRequest('"patientId" must be a valid UUID.'));
+  }
+  if (patientName !== undefined && patientName !== null && (typeof patientName !== 'string' || patientName.length > 200)) {
+    return next(AppError.badRequest('"patientName" must be a string of at most 200 characters.'));
+  }
   next();
 }
 

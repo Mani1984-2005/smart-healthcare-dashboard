@@ -1,20 +1,54 @@
-
 import { createWorker } from 'tesseract.js';
 import fs from 'fs/promises';
 import path from 'path';
+import os from 'os';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
 import { Blob } from 'node:buffer';
 
 import { env } from '../config/env.js';
 import { logger } from '../utils/logger.js';
 
 let workerPromise = null;
+const customOcrEngines = new Map();
+
+/**
+ * Registers a pluggable OCR engine runner for modular engine extensibility.
+ */
+export function registerOcrEngine(name, runner) {
+  if (typeof name !== 'string' || !name.trim() || typeof runner !== 'function') {
+    throw new Error('registerOcrEngine requires a non-empty name and runner function');
+  }
+  customOcrEngines.set(name.toLowerCase().trim(), runner);
+}
+
+export function getOcrEngineInfo() {
+  return {
+    configuredEngine: env.ocrEngine,
+    fallbackToTesseract: Boolean(env.ocrFallbackToTesseract),
+    language: env.ocrLang,
+    registeredEngines: ['tesseract', 'paddleocr', ...customOcrEngines.keys()],
+  };
+}
 
 async function getWorker() {
   if (!workerPromise) {
-    workerPromise = createWorker(env.ocrLang).catch((err) => {
-      workerPromise = null;
-      throw err;
-    });
+    workerPromise = createWorker(env.ocrLang)
+      .then(async (worker) => {
+        if (typeof worker.setParameters === 'function') {
+          await worker
+            .setParameters({
+              tessedit_pageseg_mode: '6',
+              preserve_interword_spaces: '1',
+            })
+            .catch(() => {});
+        }
+        return worker;
+      })
+      .catch((err) => {
+        workerPromise = null;
+        throw err;
+      });
   }
 
   return workerPromise;
@@ -28,16 +62,40 @@ async function runTesseractOcr(imagePath) {
     const { data } = await worker.recognize(imagePath);
     const durationMs = Date.now() - start;
 
+    const words = Array.isArray(data.words) ? data.words : [];
+    const wordCount = words.length;
+    const lowConfidenceWordCount = words.filter(
+      (w) => typeof w?.confidence === 'number' && w.confidence < 70
+    ).length;
+    const lowConfidenceRatio =
+      wordCount > 0 ? Number((lowConfidenceWordCount / wordCount).toFixed(2)) : null;
+    const overallConf =
+      typeof data.confidence === 'number' && !Number.isNaN(data.confidence)
+        ? Number(data.confidence.toFixed(2))
+        : null;
+    const suspectedHandwriting =
+      (overallConf !== null && overallConf < 60 && wordCount >= 3) ||
+      (lowConfidenceRatio !== null && lowConfidenceRatio >= 0.45 && wordCount >= 4);
+
+    // Never log raw prescription text — log only safe telemetry
     logger.info('Tesseract OCR completed', {
       durationMs,
-      confidence: data.confidence,
+      confidence: overallConf,
+      wordCount,
+      lowConfidenceWordCount,
     });
 
     return {
       text: (data.text || '').trim(),
-      confidence: data.confidence ?? null,
+      confidence: overallConf,
       durationMs,
       engine: 'tesseract.js',
+      diagnostics: {
+        wordCount,
+        lowConfidenceWordCount,
+        lowConfidenceRatio,
+        suspectedHandwriting,
+      },
     };
   } catch (err) {
     logger.error('Tesseract OCR failed', {
@@ -115,11 +173,17 @@ async function runPaddleOcr(imagePath) {
 }
 
 export async function runImageOcr(imagePath) {
-  if (env.ocrEngine === 'tesseract') {
+  const engineKey = String(env.ocrEngine || 'tesseract').toLowerCase().trim();
+
+  if (customOcrEngines.has(engineKey)) {
+    return customOcrEngines.get(engineKey)(imagePath);
+  }
+
+  if (engineKey === 'tesseract') {
     return tesseractRunner(imagePath);
   }
 
-  if (env.ocrEngine !== 'paddleocr') {
+  if (engineKey !== 'paddleocr') {
     throw new Error(`Unsupported OCR engine: ${env.ocrEngine}`);
   }
 
@@ -149,34 +213,215 @@ export async function runImageOcr(imagePath) {
 export function __setTesseractRunnerForTests(runner) {
   tesseractRunner = runner || runTesseractOcr;
 }
+const execFileAsync = promisify(execFile);
+const SCANNED_PDF_MIN_TEXT_CHARS = 20;
+const DEFAULT_MAX_SCANNED_PDF_PAGES = 10;
 
-export async function runPdfExtraction(pdfPath) {
-  const start = Date.now();
-  const pdfParse = (await import('pdf-parse')).default;
-  const buffer = await fs.readFile(pdfPath);
+async function renderPdfPagesWithGhostscript(pdfPath, maxPages = DEFAULT_MAX_SCANNED_PDF_PAGES) {
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'medicare-pdf-ocr-'));
+  const outputPattern = path.join(tempDir, 'page-%03d.png');
 
   try {
-    const result = await pdfParse(buffer);
-    const durationMs = Date.now() - start;
-    const text = (result.text || '').trim();
+    await execFileAsync(
+      'gs',
+      [
+        '-dSAFER',
+        '-dBATCH',
+        '-dNOPAUSE',
+        '-q',
+        '-sDEVICE=png16m',
+        '-r200',
+        `-dLastPage=${Math.max(1, Math.min(maxPages, 25))}`,
+        `-sOutputFile=${outputPattern}`,
+        pdfPath,
+      ],
+      { timeout: 60000, maxBuffer: 10 * 1024 * 1024 }
+    );
 
-    logger.info('PDF text extraction completed', {
-      durationMs,
-      chars: text.length,
-    });
+    const files = (await fs.readdir(tempDir))
+      .filter((f) => /^page-\d+\.png$/i.test(f))
+      .sort()
+      .map((f) => path.join(tempDir, f));
 
     return {
-      text,
-      confidence: text.length > 0 ? 95 : 0,
-      durationMs,
-      engine: 'pdf-parse',
+      pageImagePaths: files,
+      cleanup: async () => {
+        await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+      },
     };
+  } catch (err) {
+    await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    throw err;
+  }
+}
+
+let pdfPageRenderer = renderPdfPagesWithGhostscript;
+
+// Test seam for substituting PDF page rendering in unit/integration tests.
+export function __setPdfPageRendererForTests(renderer) {
+  pdfPageRenderer = renderer || renderPdfPagesWithGhostscript;
+}
+
+export async function runPdfExtraction(
+  pdfPath,
+  { ocrScannedPages = true, maxPages = DEFAULT_MAX_SCANNED_PDF_PAGES } = {}
+) {
+  const start = Date.now();
+  const pdfParse = (await import('pdf-parse')).default;
+  const rawBuffer = await fs.readFile(pdfPath);
+  // Copy into a dedicated zero-offset Uint8Array so pdf.js v1.10.100 never
+  // reads unrelated bytes from Node's shared Buffer.poolSize slab on small PDFs.
+  const buffer = Uint8Array.from(rawBuffer);
+
+  const pageTexts = [];
+  const pagerender = (pageData) =>
+    pageData.getTextContent().then((textContent) => {
+      let lastY;
+      let text = '';
+      for (const item of textContent.items) {
+        if (lastY === item.transform[5] || lastY === undefined) {
+          text += item.str;
+        } else {
+          text += `\n${item.str}`;
+        }
+        lastY = item.transform[5];
+      }
+      pageTexts.push(text.trim());
+      return text;
+    });
+
+  let result;
+  try {
+    result = await pdfParse(buffer, { pagerender });
   } catch (err) {
     logger.error('PDF extraction failed', {
       error: err.message,
     });
-
     throw err;
+  }
+
+  const pageCount = Number(result.numpages || pageTexts.length || 0);
+  const embeddedPages =
+    pageTexts.length > 0
+      ? pageTexts.map((t, i) => ({
+          pageNumber: i + 1,
+          text: t,
+          charCount: t.length,
+          extractionMode: 'embedded-text',
+        }))
+      : [
+          {
+            pageNumber: 1,
+            text: (result.text || '').trim(),
+            charCount: (result.text || '').trim().length,
+            extractionMode: 'embedded-text',
+          },
+        ];
+
+  const embeddedText = embeddedPages
+    .map((p) => p.text)
+    .filter(Boolean)
+    .join('\n\n')
+    .trim();
+  const nonWhitespaceChars = embeddedText.replace(/\s+/g, '').length;
+  const isScannedPdf = nonWhitespaceChars < SCANNED_PDF_MIN_TEXT_CHARS;
+
+  if (!isScannedPdf || !ocrScannedPages) {
+    const durationMs = Date.now() - start;
+    logger.info('PDF text extraction completed', {
+      durationMs,
+      chars: embeddedText.length,
+      pageCount,
+      isScannedPdf,
+    });
+
+    return {
+      text: embeddedText,
+      confidence: embeddedText.length > 0 ? 95 : 0,
+      durationMs,
+      engine: 'pdf-parse',
+      pageCount,
+      isScannedPdf,
+      pages: embeddedPages,
+    };
+  }
+
+  // Image-only / scanned PDF detected: render pages and run the configured
+  // OCR pipeline (PaddleOCR primary + optional Tesseract fallback) per page.
+  logger.info('Scanned/image-only PDF detected — rendering pages for OCR', {
+    pageCount,
+    maxPages,
+  });
+
+  let rendered;
+  try {
+    rendered = await pdfPageRenderer(pdfPath, maxPages);
+  } catch (renderErr) {
+    logger.error('Scanned PDF page rendering failed', { error: renderErr.message });
+    throw new Error(
+      `Scanned/image-only PDF detected, but page rendering failed: ${renderErr.message}`
+    );
+  }
+
+  try {
+    const pageImagePaths = rendered?.pageImagePaths || [];
+    if (pageImagePaths.length === 0) {
+      throw new Error('Scanned/image-only PDF produced no renderable pages for OCR');
+    }
+
+    const ocrPages = [];
+    const enginesUsed = new Set();
+    const confidences = [];
+
+    for (let i = 0; i < pageImagePaths.length; i++) {
+      const pageResult = await runImageOcr(pageImagePaths[i]);
+      if (pageResult.engine) enginesUsed.add(pageResult.engine);
+      if (typeof pageResult.confidence === 'number') {
+        confidences.push(pageResult.confidence);
+      }
+      ocrPages.push({
+        pageNumber: i + 1,
+        text: (pageResult.text || '').trim(),
+        charCount: (pageResult.text || '').trim().length,
+        confidence: pageResult.confidence ?? null,
+        engine: pageResult.engine ?? null,
+        extractionMode: 'scanned-page-ocr',
+      });
+    }
+
+    const combinedText = ocrPages
+      .map((p) => p.text)
+      .filter(Boolean)
+      .join('\n\n')
+      .trim();
+    const avgConfidence =
+      confidences.length > 0
+        ? Number((confidences.reduce((a, b) => a + b, 0) / confidences.length).toFixed(2))
+        : null;
+    const primaryEngine = [...enginesUsed].join('+') || env.ocrEngine;
+    const durationMs = Date.now() - start;
+
+    logger.info('Scanned PDF OCR completed', {
+      durationMs,
+      pageCount: Math.max(pageCount, ocrPages.length),
+      pagesProcessed: ocrPages.length,
+      engine: primaryEngine,
+      confidence: avgConfidence,
+    });
+
+    return {
+      text: combinedText,
+      confidence: avgConfidence,
+      durationMs,
+      engine: `${primaryEngine} (scanned-pdf)`,
+      pageCount: Math.max(pageCount, ocrPages.length),
+      isScannedPdf: true,
+      pages: ocrPages,
+    };
+  } finally {
+    if (typeof rendered?.cleanup === 'function') {
+      await rendered.cleanup();
+    }
   }
 }
 

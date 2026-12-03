@@ -1,17 +1,22 @@
 import pool from '../config/db.js';
 import { AppError } from '../utils/AppError.js';
+import { dbConnect, dbQuery } from '../utils/dbError.js';
 import * as patientsRepo from '../repositories/patients.repository.js';
 
 export async function createPatient(input) {
-  const client = await pool.connect();
+  const client = await dbConnect(pool);
   try {
-    await client.query('BEGIN');
+    await dbQuery(client, 'BEGIN');
     const mrn = await patientsRepo.nextMrn(client);
     const patient = await patientsRepo.insertPatient({ ...input, mrn }, client);
-    await client.query('COMMIT');
+    await dbQuery(client, 'COMMIT');
     return patient;
   } catch (err) {
-    await client.query('ROLLBACK');
+    try {
+      await client.query('ROLLBACK');
+    } catch {
+      // Connection may already be broken; preserve the original error.
+    }
     if (err.code === '23505') {
       throw AppError.conflict('A patient with this MRN already exists.');
     }
@@ -25,6 +30,12 @@ export async function updatePatient(id, input) {
   const existing = await patientsRepo.findPatientById(id);
   if (!existing) throw AppError.notFound('Patient not found');
   return patientsRepo.updatePatient(id, input);
+}
+
+export async function deactivatePatient(id) {
+  const existing = await patientsRepo.findPatientById(id);
+  if (!existing) throw AppError.notFound('Patient not found');
+  return patientsRepo.updatePatient(id, { isActive: false });
 }
 
 export async function getPatient(id) {
@@ -45,7 +56,7 @@ export async function linkPrescription(prescriptionId, patientId) {
   const patient = await patientsRepo.findPatientById(patientId);
   if (!patient) throw AppError.notFound('Patient not found');
 
-  const rxCheck = await pool.query(`SELECT id FROM prescriptions WHERE id = $1`, [prescriptionId]);
+  const rxCheck = await dbQuery(pool, `SELECT id FROM prescriptions WHERE id = $1`, [prescriptionId]);
   if (rxCheck.rows.length === 0) throw AppError.notFound('Prescription not found');
 
   const result = await patientsRepo.linkPrescriptionToPatient(prescriptionId, patientId);

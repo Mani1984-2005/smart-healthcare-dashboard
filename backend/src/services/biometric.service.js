@@ -34,6 +34,9 @@ export async function verifyAssertion({ credentialId, challengeId, signature }) 
 
   const challengeRow = await biometricRepo.consumeChallenge(challengeId);
   if (!challengeRow) throw AppError.badRequest('Challenge is invalid, already used, or expired.');
+  if (challengeRow.purpose !== 'authentication') {
+    throw AppError.badRequest('Challenge purpose is not valid for authentication.');
+  }
   if (challengeRow.user_id !== credential.user_id) {
     throw AppError.badRequest('Challenge does not belong to the credential owner.');
   }

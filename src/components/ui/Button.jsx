@@ -1,35 +1,25 @@
 // FILE PATH: src/components/ui/Button.jsx
-// CREATE this new file.
-//
-// Reusable button primitive used across all pages going forward.
-// Pure UI component — no business logic, no localStorage, no routing.
-//
-// USAGE:
-//   <Button>Save</Button>
-//   <Button variant="secondary">Cancel</Button>
-//   <Button variant="danger" size="sm" onClick={handleDelete}>Delete</Button>
-//   <Button loading={isSubmitting}>Submit</Button>
-//   <Button icon={<Plus size={16} />}>Add Medicine</Button>
+// Reusable Button primitive styled in the AURA MED sky-blue glass system.
 
 import { Loader2 } from "lucide-react";
 
 const VARIANT_CLASSES = {
   primary:
-    "bg-primary-500 text-white hover:bg-primary-600 active:bg-primary-700 shadow-soft disabled:bg-primary-300",
+    "aura-btn-primary text-white disabled:opacity-50 disabled:shadow-none",
   secondary:
-    "bg-white text-primary-600 border border-primary-200 hover:bg-primary-50 active:bg-primary-100 disabled:text-primary-300 disabled:border-primary-100",
+    "bg-white/85 dark:bg-slate-800/85 text-primary-700 dark:text-primary-300 border border-primary-200/80 dark:border-primary-500/30 hover:bg-primary-50 dark:hover:bg-primary-500/15 shadow-soft disabled:opacity-50",
   ghost:
-    "bg-transparent text-primary-600 hover:bg-primary-50 active:bg-primary-100 disabled:text-primary-300",
+    "bg-transparent text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-800/70 hover:text-primary-600 dark:hover:text-primary-300 disabled:opacity-45",
   danger:
-    "bg-error-500 text-white hover:bg-error-700 active:bg-error-700 shadow-soft disabled:bg-error-50 disabled:text-error-500",
+    "aura-btn-emergency text-white disabled:opacity-50 disabled:shadow-none",
   outline:
-    "bg-white text-neutral-700 border border-neutral-200 hover:bg-neutral-50 active:bg-neutral-100 disabled:text-neutral-300",
+    "bg-white/75 dark:bg-slate-900/60 text-slate-700 dark:text-slate-200 border border-slate-200/90 dark:border-slate-700 hover:bg-white dark:hover:bg-slate-800 hover:border-primary-300 dark:hover:border-primary-500/50 disabled:opacity-45",
 };
 
 const SIZE_CLASSES = {
-  sm: "h-9 px-3 text-small gap-1.5",
-  md: "h-10 px-4 text-body gap-2",
-  lg: "h-11 px-5 text-body gap-2",
+  sm: "h-9 px-3.5 text-xs gap-1.5 rounded-full",
+  md: "h-10 px-4.5 text-sm gap-2 rounded-full",
+  lg: "h-11 px-6 text-sm gap-2 rounded-full",
 };
 
 export default function Button({
@@ -55,34 +45,28 @@ export default function Button({
       disabled={isDisabled}
       className={`
         inline-flex items-center justify-center
-        rounded-md font-semibold
-        transition-colors duration-150
+        font-semibold tracking-tight whitespace-nowrap
+        transition-all duration-200
         disabled:cursor-not-allowed
-        focus:outline-none focus:ring-2 focus:ring-primary-300 focus:ring-offset-1
-        ${VARIANT_CLASSES[variant]}
-        ${SIZE_CLASSES[size]}
+        focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-400 focus-visible:ring-offset-1
+        ${VARIANT_CLASSES[variant] || VARIANT_CLASSES.primary}
+        ${SIZE_CLASSES[size] || SIZE_CLASSES.md}
         ${fullWidth ? "w-full" : ""}
         ${className}
       `}
       {...rest}
     >
       {loading ? (
-        <Loader2 size={16} className="animate-spin" />
+        <Loader2 size={15} className="animate-spin shrink-0" />
       ) : (
         icon && iconPosition === "left" && icon
       )}
-      {children && <span>{children}</span>}
+      {children && <span className="inline-flex items-center gap-1.5">{children}</span>}
       {!loading && icon && iconPosition === "right" && icon}
     </button>
   );
 }
 
-/**
- * IconButton — square button for icon-only actions (table row actions,
- * topbar icons, etc). Keeps a consistent hit-target size.
- *
- * USAGE: <IconButton icon={<Edit2 size={16} />} onClick={...} label="Edit" />
- */
 export function IconButton({
   icon,
   label,
@@ -108,12 +92,12 @@ export function IconButton({
       title={label}
       className={`
         inline-flex items-center justify-center
-        rounded-md
-        transition-colors duration-150
+        rounded-full
+        transition-all duration-200
         disabled:opacity-40 disabled:cursor-not-allowed
-        focus:outline-none focus:ring-2 focus:ring-primary-300
-        ${VARIANT_CLASSES[variant]}
-        ${sizeMap[size]}
+        focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-400
+        ${VARIANT_CLASSES[variant] || VARIANT_CLASSES.ghost}
+        ${sizeMap[size] || sizeMap.md}
         ${className}
       `}
       {...rest}

@@ -1,11 +1,9 @@
 // FILE PATH: src/utils/billPdfGenerator.js
 //
-// PDF generation and browser print helpers for the billing module.
-// Uses html2canvas + jsPDF — same approach as the existing pdfGenerator.js
-// in this project, kept as a separate file to avoid altering shared utilities.
-//
-// Install if not already installed:
-//   npm install jspdf html2canvas
+// PDF generation and safe browser print helpers for the billing module.
+// Uses html2canvas + jsPDF for PDF export and sanitized DOM cloning (zero
+// document.write, zero raw innerHTML interpolation, zero popup windows) for
+// printing.
 
 import html2canvas from "html2canvas";
 import jsPDF from "jspdf";
@@ -56,27 +54,71 @@ export async function generateBillPdf(element, fileName = "bill.pdf") {
 }
 
 /**
- * Opens a print dialog for the bill template element.
+ * Sanitizes a cloned DOM subtree by removing active/executable elements and
+ * inline event handlers prior to printing.
+ */
+function sanitizePrintNode(root) {
+  const blockedTags = root.querySelectorAll("script, iframe, object, embed, link[rel='import']");
+  blockedTags.forEach((node) => node.remove());
+
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+  let current = walker.nextNode();
+  while (current) {
+    for (const attr of Array.from(current.attributes)) {
+      const name = attr.name.toLowerCase();
+      const val = String(attr.value || "").trim().toLowerCase();
+      if (name.startsWith("on") || ((name === "href" || name === "src") && val.startsWith("javascript:"))) {
+        current.removeAttribute(attr.name);
+      }
+    }
+    current = walker.nextNode();
+  }
+  return root;
+}
+
+/**
+ * Safely prints a bill template element inside a hidden same-origin iframe
+ * using DOM cloning (never document.write or raw innerHTML string injection,
+ * and never window.open popups).
  */
 export function printBill(element) {
-  if (!element) return;
-  const printWindow = window.open("", "_blank", "width=800,height=900");
-  printWindow.document.write(`
-    <!DOCTYPE html>
-    <html>
-      <head>
-        <meta charset="UTF-8" />
-        <title>MediCare Pro — Invoice</title>
-        <style>
-          * { margin: 0; padding: 0; box-sizing: border-box; }
-          body { font-family: Arial, Helvetica, sans-serif; background: #fff; }
-          @media print { @page { margin: 0; } }
-        </style>
-      </head>
-      <body>${element.innerHTML}</body>
-    </html>
-  `);
-  printWindow.document.close();
-  printWindow.focus();
-  setTimeout(() => { printWindow.print(); }, 250);
+  if (!element || typeof document === "undefined") return;
+
+  const iframe = document.createElement("iframe");
+  iframe.setAttribute("aria-hidden", "true");
+  iframe.style.position = "fixed";
+  iframe.style.right = "0";
+  iframe.style.bottom = "0";
+  iframe.style.width = "0";
+  iframe.style.height = "0";
+  iframe.style.border = "0";
+  document.body.appendChild(iframe);
+
+  try {
+    const doc = iframe.contentDocument;
+    if (!doc) {
+      window.print();
+      return;
+    }
+
+    const style = doc.createElement("style");
+    style.textContent =
+      "* { margin: 0; padding: 0; box-sizing: border-box; } body { font-family: Arial, Helvetica, sans-serif; background: #fff; } @media print { @page { margin: 0; } }";
+    doc.head.appendChild(style);
+
+    const cloned = sanitizePrintNode(element.cloneNode(true));
+    doc.body.appendChild(doc.importNode(cloned, true));
+
+    iframe.contentWindow?.focus();
+    setTimeout(() => {
+      try {
+        iframe.contentWindow?.print();
+      } finally {
+        setTimeout(() => iframe.remove(), 500);
+      }
+    }, 150);
+  } catch {
+    iframe.remove();
+    window.print();
+  }
 }

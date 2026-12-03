@@ -83,33 +83,36 @@ export async function uploadPrescriptionOcr(file, { uploadSource } = {}) {
 }
 
 /** Paginated history list. */
-export async function fetchPrescriptionUploads({
-  page = 1,
-  limit = 10,
-  status = null,
-  uploadSource = null,
-  q = null,
-  includeDeleted = false,
-} = {}) {
+export async function fetchPrescriptionUploads(
+  {
+    page = 1,
+    limit = 10,
+    status = null,
+    uploadSource = null,
+    q = null,
+    includeDeleted = false,
+  } = {},
+  config = {}
+) {
   const params = { page, limit };
   if (status) params.status = status;
   if (uploadSource) params.uploadSource = uploadSource;
   if (q) params.q = q;
   if (includeDeleted) params.includeDeleted = 'true';
 
-  const { data } = await apiClient.get('/prescription-uploads', { params });
+  const { data } = await apiClient.get('/prescription-uploads', { ...config, params });
   return data;
 }
 
 /** Upload detail (metadata + machine-extracted text). */
-export async function fetchPrescriptionUpload(id) {
-  const { data } = await apiClient.get(`/prescription-uploads/${id}`);
+export async function fetchPrescriptionUpload(id, config = {}) {
+  const { data } = await apiClient.get(`/prescription-uploads/${id}`, config);
   return data.data;
 }
 
 /** Dedicated OCR audit history. */
-export async function fetchPrescriptionUploadAudit(id) {
-  const { data } = await apiClient.get(`/prescription-uploads/${id}/audit`);
+export async function fetchPrescriptionUploadAudit(id, config = {}) {
+  const { data } = await apiClient.get(`/prescription-uploads/${id}/audit`, config);
   return data.data;
 }
 
@@ -120,11 +123,27 @@ export async function deletePrescriptionUpload(id) {
 }
 
 /** Records a human review/correction (stored in the audit trail). */
-export async function submitPrescriptionUploadReview(id, { reviewedText, note } = {}) {
-  const { data } = await apiClient.post(`/prescription-uploads/${id}/review`, {
+export async function submitPrescriptionUploadReview(
+  id,
+  {
+    action = 'submit',
     reviewedText,
+    correctedFields,
+    reviewStatus,
+    confirmedUncertainFields,
+    note,
+  } = {}
+) {
+  const payload = {
+    ...(action && action !== 'submit' ? { action } : {}),
+    ...(reviewedText !== undefined ? { reviewedText } : {}),
+    ...(correctedFields !== undefined ? { correctedFields } : {}),
+    ...(reviewStatus !== undefined ? { reviewStatus } : {}),
+    ...(confirmedUncertainFields !== undefined ? { confirmedUncertainFields } : {}),
     ...(note ? { note } : {}),
-  });
+  };
+
+  const { data } = await apiClient.post(`/prescription-uploads/${id}/review`, payload);
   return data.data;
 }
 
@@ -134,4 +153,13 @@ export async function submitPrescriptionUploadReview(id, { reviewedText, note } 
  */
 export function prescriptionDocumentUrl(id) {
   return `/api/prescription-uploads/${id}/document`;
+}
+
+export function prescriptionUploadsExportUrl(format = 'csv', params = {}) {
+  const safeFormat = format === 'json' ? 'json' : 'csv';
+  const query = new URLSearchParams({ format: safeFormat });
+  if (params.status) query.set('status', String(params.status));
+  if (params.uploadSource) query.set('uploadSource', String(params.uploadSource));
+  if (params.q) query.set('q', String(params.q));
+  return `/api/prescription-uploads/export?${query.toString()}`;
 }

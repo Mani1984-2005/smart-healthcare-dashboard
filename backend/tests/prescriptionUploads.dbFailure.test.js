@@ -52,7 +52,7 @@ after(async () => {
 });
 
 describe('Database failure handling', () => {
-  test('insert failure returns 500 without crashing and cleans the temp file', async () => {
+  test('insert failure on DB outage returns sanitized 503 DATABASE_UNAVAILABLE without crashing and cleans the temp file', async () => {
     const filesBefore = fs.readdirSync(privateRoot).length;
 
     const form = new FormData();
@@ -63,11 +63,14 @@ describe('Database failure handling', () => {
     form.append('uploadSource', 'image');
 
     const res = await fetch(baseUrl, { method: 'POST', body: form });
-    assert.equal(res.status, 500, 'DB failure must surface as HTTP 500');
-    const json = await res.json();
+    assert.equal(res.status, 503, 'DB connection outage must surface as HTTP 503');
+    const raw = await res.text();
+    const json = JSON.parse(raw);
     assert.equal(json.success, false);
-    assert.equal(json.error.code, 'INTERNAL_ERROR');
+    assert.equal(json.error.code, 'DATABASE_UNAVAILABLE');
     assert.ok(typeof json.error.message === 'string' && json.error.message.length > 0);
+    assert.ok(!raw.includes('ECONNREFUSED'), 'DB outage response must not leak socket errors');
+    assert.ok(!raw.includes('127.0.0.1'), 'DB outage response must not leak DB host');
 
     // No orphan file left in private storage.
     const filesAfter = fs.readdirSync(privateRoot).length;
