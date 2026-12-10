@@ -18,8 +18,9 @@ import { AppError } from '../utils/AppError.js';
 import { logger } from '../utils/logger.js';
 
 function isPathInside(childPath, parentPath) {
-  const rel = path.relative(parentPath, childPath);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  const resolvedParent = path.resolve(parentPath);
+  const resolvedChild = path.resolve(childPath);
+  return resolvedChild === resolvedParent || resolvedChild.startsWith(resolvedParent + path.sep);
 }
 
 const PRIVATE_ROOT_DIR = path.resolve(
@@ -27,11 +28,10 @@ const PRIVATE_ROOT_DIR = path.resolve(
   process.env.PRIVATE_STORAGE_DIR || 'private-prescription-uploads'
 );
 
-// Fail fast if the private root would land inside the publicly served
-// directory — this would silently expose medical documents.
+// Fail fast if the private root would land inside the legacy upload directory.
 if (isPathInside(PRIVATE_ROOT_DIR, UPLOAD_ROOT_DIR)) {
   throw new Error(
-    'PRIVATE_STORAGE_DIR must be outside the public uploads directory'
+    'PRIVATE_STORAGE_DIR must be outside the legacy uploads directory'
   );
 }
 
@@ -64,7 +64,7 @@ function safeExtensionFor(originalName) {
 }
 
 /**
- * Resolves a stored filename to an absolute path inside the private root.
+ * Resolves a stored filename to an absolute path strictly inside the private root.
  * Throws if the value is not a plain filename contained in the private root.
  */
 export function resolvePrivatePath(storedFilename) {
@@ -82,7 +82,7 @@ export function resolvePrivatePath(storedFilename) {
     !looksSafe ||
     !base ||
     base !== raw ||
-    !isPathInside(absolute, PRIVATE_ROOT_DIR)
+    !absolute.startsWith(PRIVATE_ROOT_DIR + path.sep)
   ) {
     throw AppError.badRequest('Invalid file reference');
   }

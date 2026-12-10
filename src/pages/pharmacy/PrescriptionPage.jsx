@@ -4,6 +4,12 @@
 
 import { useState, useEffect, useMemo, useCallback } from "react";
 import PrescriptionBuilder from "../../components/pharmacy/PrescriptionBuilder";
+import {
+  buildPrescriptionsCsv,
+  buildPrescriptionsJsonBackup,
+  buildBackupFilename,
+  downloadBackupFile,
+} from "../../utils/recordExport";
 
 // ─── QR Payload Builder ───────────────────────────────────────────────────────
 const buildQRPayload = (prescription, medicines) => {
@@ -46,7 +52,7 @@ const emptyForm = () => ({
 });
 
 // ─── MAIN COMPONENT ───────────────────────────────────────────────────────────
-export default function PrescriptionPage({ darkMode }) {
+export default function PrescriptionPage({ darkMode, verifiedOcrDraft = null, onConsumeVerifiedDraft = null }) {
   const [prescriptions, setPrescriptions] = useState(() => {
     try {
       return JSON.parse(localStorage.getItem("prescriptions") || "[]");
@@ -67,6 +73,42 @@ export default function PrescriptionPage({ darkMode }) {
   const [patientFilter, setPatientFilter]   = useState("All");
   const [patientSearch, setPatientSearch]   = useState("");
   const [showPatientDrop, setShowPatientDrop] = useState(false);
+
+  // Hydrate an editable draft ONLY from an explicitly Pharmacist-Verified OCR record.
+  // Never auto-issues or auto-dispenses; pharmacist still links patient & confirms issuance.
+  useEffect(() => {
+    if (!verifiedOcrDraft) return;
+    const mappedMeds = (verifiedOcrDraft.medicines || []).map((m) => ({
+      medicine_name: m.medicineName || "",
+      generic_name: m.matchedGenericName || "",
+      dosage_strength: m.strength || "",
+      dosage_form: m.dosageForm || "Tablet",
+      frequency: m.frequency || "",
+      duration: m.duration || "",
+      route: m.route || "Oral",
+      timing: "",
+      quantity: "",
+      refills: 0,
+      instructions: m.specialInstructions || "",
+      warnings: [],
+    }));
+    setForm({
+      ...emptyForm(),
+      doctor_name: verifiedOcrDraft.doctorName || "",
+      department: verifiedOcrDraft.hospitalClinic || "",
+      diagnosis: verifiedOcrDraft.diagnosis || "",
+      notes: `Pharmacist-verified from Prescription OCR upload ${verifiedOcrDraft.sourceUploadId || ""}`.trim(),
+      status: "Active",
+      medicines: mappedMeds,
+    });
+    if (verifiedOcrDraft.patientName) {
+      setPatientSearch(verifiedOcrDraft.patientName);
+    }
+    setShowForm(true);
+    if (typeof onConsumeVerifiedDraft === "function") {
+      onConsumeVerifiedDraft();
+    }
+  }, [verifiedOcrDraft, onConsumeVerifiedDraft]);
 
   // Persist to localStorage
   useEffect(() => {
@@ -211,6 +253,21 @@ export default function PrescriptionPage({ darkMode }) {
     setShowForm(false);
   };
 
+  const handleExportCsv = () => {
+    if (!filtered.length) return;
+    const csv = buildPrescriptionsCsv(filtered);
+    downloadBackupFile(csv, buildBackupFilename("medicare-prescriptions-backup", "csv"), "csv");
+  };
+
+  const handleExportJson = () => {
+    if (!filtered.length) return;
+    const json = buildPrescriptionsJsonBackup(filtered, {
+      totalPrescriptions: prescriptions.length,
+      filteredCount: filtered.length,
+    });
+    downloadBackupFile(json, buildBackupFilename("medicare-prescriptions-backup", "json"), "json");
+  };
+
   // ─── Styles ────────────────────────────────────────────────────────────────
   const bg     = darkMode ? "bg-slate-950 text-white"  : "bg-slate-100 text-slate-900";
   const cardBg = darkMode ? "bg-slate-900"             : "bg-white";
@@ -241,11 +298,28 @@ export default function PrescriptionPage({ darkMode }) {
           </h1>
           <p className="text-slate-500 text-sm mt-0.5">Pharmacy · Drug Interaction Check · QR-Linked Prescriptions</p>
         </div>
-        <div className="flex items-center gap-3 mt-3 md:mt-0">
+        <div className="flex flex-wrap items-center gap-2.5 mt-3 md:mt-0">
           <span className="text-sm font-medium text-cyan-600">
             {filtered.length} of {prescriptions.length} Rx
           </span>
           <button
+            type="button"
+            onClick={handleExportCsv}
+            disabled={filtered.length === 0}
+            className="border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed px-3 py-2 rounded-lg text-xs font-semibold transition-colors"
+          >
+            Export CSV
+          </button>
+          <button
+            type="button"
+            onClick={handleExportJson}
+            disabled={filtered.length === 0}
+            className="border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed px-3 py-2 rounded-lg text-xs font-semibold transition-colors"
+          >
+            Export JSON
+          </button>
+          <button
+            type="button"
             onClick={() => { resetForm(); setShowForm(!showForm); }}
             className="bg-cyan-600 hover:bg-cyan-700 text-white px-4 py-2 rounded-lg text-sm font-semibold transition-colors"
           >

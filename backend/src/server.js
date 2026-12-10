@@ -6,9 +6,10 @@ import compression from 'compression';
 import rateLimit from 'express-rate-limit';
 import path from 'path';
 
-import { env } from './config/env.js';
-import { checkDbConnection } from './config/db.js';
+import { env, validateProductionConfig } from './config/env.js';
+import pool, { checkDbConnection } from './config/db.js';
 import { UPLOAD_ROOT_DIR } from './middleware/upload.js';
+import { requestContextMiddleware } from './middleware/requestContext.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { logger } from './utils/logger.js';
 
@@ -32,31 +33,78 @@ import approvalRoutes from './routes/approval.routes.js';
 import versioningRoutes from './routes/versioning.routes.js';
 import doctorsRoutes from './routes/doctors.routes.js';
 import appointmentsRoutes from './routes/appointments.routes.js';
+import geoRoutes from './routes/geo.routes.js';
+import medgemmaRoutes from './routes/medgemma.routes.js';
 import { bootstrapWorkflow } from './workflowBootstrap.js';
 
 const app = express();
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
 
 // ---------------------------------------------------------------------
 // Global middleware
 // ---------------------------------------------------------------------
-app.use(helmet({ crossOriginResourcePolicy: false })); // allow serving uploaded images cross-origin
-app.use(cors({ origin: env.clientOrigin, credentials: true }));
+app.use(requestContextMiddleware);
+app.use(
+  helmet({
+    crossOriginResourcePolicy: false,
+    hsts: env.isProd ? { maxAge: 31536000, includeSubDomains: true } : false,
+  })
+);
+app.use(
+  cors({
+    origin: env.clientOrigin,
+    credentials: true,
+    exposedHeaders: ['X-Request-Id', 'Content-Disposition'],
+  })
+);
 app.use(compression());
 app.use(express.json({ limit: '2mb' }));
-app.use(express.urlencoded({ extended: true }));
+app.use(express.urlencoded({ extended: true, limit: '2mb' }));
 app.use(morgan(env.isProd ? 'combined' : 'dev'));
 
-// Basic rate limiting on the API surface (enterprise hardening)
+// Tiered rate limiting on the API surface (enterprise hardening)
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 300,
   standardHeaders: true,
   legacyHeaders: false,
+  message: {
+    success: false,
+    error: { code: 'RATE_LIMIT_EXCEEDED', message: 'Too many requests. Please retry later.' },
+  },
 });
-app.use('/api', apiLimiter);
 
-// Serve uploaded files (originals + preprocessed) statically
-app.use('/uploads', express.static(UPLOAD_ROOT_DIR));
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 40,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    error: { code: 'RATE_LIMIT_EXCEEDED', message: 'Too many authentication attempts. Please retry later.' },
+  },
+});
+
+const biometricVerifyLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    error: { code: 'RATE_LIMIT_EXCEEDED', message: 'Too many biometric verification attempts. Please retry later.' },
+  },
+});
+
+app.use('/api', apiLimiter);
+app.use('/api/auth', authLimiter);
+app.use('/api/biometric/auth/verify', biometricVerifyLimiter);
+
+// Uploaded files are NEVER served statically over a public /uploads path.
+// Access to prescription documents is enforced via authenticated API endpoints:
+//   - GET /api/prescription-uploads/:id/document
+//   - GET /api/prescriptions/:id/document
 
 // ---------------------------------------------------------------------
 // Routes
@@ -84,12 +132,14 @@ app.use('/api/approvals', approvalRoutes);
 app.use('/api/versions', versioningRoutes);
 app.use('/api/doctors', doctorsRoutes);
 app.use('/api/appointments', appointmentsRoutes);
+app.use('/api/geo', geoRoutes);
+app.use('/api/medgemma', medgemmaRoutes);
 
 // Bootstrap enterprise approval handlers
 bootstrapWorkflow();
 
 app.get('/', (req, res) => {
-  res.json({ service: 'Medicare Pro API', version: '3.0.0 (Enterprise Suite)' });
+  res.json({ service: 'Medicare Pro API', version: '3.1.0 (Enterprise Release Candidate)' });
 });
 
 // 404 + centralized error handling — must be last
@@ -97,9 +147,21 @@ app.use(notFoundHandler);
 app.use(errorHandler);
 
 // ---------------------------------------------------------------------
-// Boot
+// Boot & Graceful Shutdown
 // ---------------------------------------------------------------------
+let httpServer = null;
+let shuttingDown = false;
+
 async function start() {
+  const prodValidation = validateProductionConfig();
+  if (prodValidation.warnings.length) {
+    prodValidation.warnings.forEach((w) => logger.warn(`Production config warning: ${w}`));
+  }
+  if (!prodValidation.ok) {
+    prodValidation.errors.forEach((e) => logger.error(`Production config error: ${e}`));
+    logger.warn('Production security checks reported missing mandatory configuration — protected endpoints will fail closed.');
+  }
+
   try {
     await checkDbConnection();
   } catch (err) {
@@ -107,13 +169,40 @@ async function start() {
     logger.warn('Server will still start — fix DB config and run `npm run migrate`.');
   }
 
-  app.listen(env.port, () => {
+  httpServer = app.listen(env.port, () => {
     logger.info(`🚀 Medicare Pro API listening on port ${env.port} [${env.nodeEnv}]`);
-    logger.info(`   Uploads served from: ${path.relative(process.cwd(), UPLOAD_ROOT_DIR)}`);
+    logger.info(`   Legacy upload storage (private, API-gated): ${path.relative(process.cwd(), UPLOAD_ROOT_DIR)}`);
   });
 }
 
+async function gracefulShutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  logger.info(`Received ${signal}; starting graceful shutdown...`);
+
+  const forceTimer = setTimeout(() => {
+    logger.error('Graceful shutdown timed out; forcing exit');
+    process.exit(1);
+  }, 10000);
+  forceTimer.unref?.();
+
+  try {
+    if (httpServer) {
+      await new Promise((resolve) => httpServer.close(resolve));
+    }
+    await pool.end();
+    logger.info('Graceful shutdown completed cleanly.');
+    process.exit(0);
+  } catch (err) {
+    logger.error('Error during graceful shutdown', { error: err.message });
+    process.exit(1);
+  }
+}
+
 start();
+
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 
 process.on('unhandledRejection', (reason) => {
   logger.error('Unhandled promise rejection', { reason: String(reason) });

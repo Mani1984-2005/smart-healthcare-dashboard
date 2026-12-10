@@ -1,5 +1,6 @@
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { recordAudit, auditContextFromRequest } from '../services/audit.service.js';
+import { assertTenantOwnership } from '../services/tenantGuard.service.js';
 import * as billingService from '../services/billing.service.js';
 
 export const generateInvoice = asyncHandler(async (req, res) => {
@@ -25,6 +26,7 @@ export const generateInvoice = asyncHandler(async (req, res) => {
 
 export const getInvoice = asyncHandler(async (req, res) => {
   const { invoice, lineItems } = await billingService.getInvoice(req.params.invoiceId);
+  assertTenantOwnership(req, invoice, 'invoice record');
   await recordAudit({
     prescriptionId: invoice.prescription_id,
     action: 'INVOICE_VIEWED',
@@ -40,6 +42,8 @@ export const listPatientInvoices = asyncHandler(async (req, res) => {
 });
 
 export const updateInvoiceStatus = asyncHandler(async (req, res) => {
+  const existing = await billingService.getInvoice(req.params.invoiceId);
+  assertTenantOwnership(req, existing.invoice, 'invoice record');
   const invoice = await billingService.updateInvoiceStatus(req.params.invoiceId, req.body);
   await recordAudit({
     prescriptionId: invoice.prescription_id,

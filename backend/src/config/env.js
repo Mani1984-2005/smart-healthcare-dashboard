@@ -91,3 +91,37 @@ export const env = {
 
   isProd: (process.env.NODE_ENV || 'development') === 'production',
 };
+
+/**
+ * Validates mandatory enterprise security configuration when running in
+ * production mode. Returns structured errors/warnings without exposing
+ * secret values.
+ */
+export function validateProductionConfig() {
+  const errors = [];
+  const warnings = [];
+  const isProd = (process.env.NODE_ENV || 'development').trim().toLowerCase() === 'production';
+
+  if (!isProd) {
+    return { ok: true, errors, warnings };
+  }
+
+  if ((process.env.AUTH_ENABLED || 'false').trim().toLowerCase() !== 'true') {
+    errors.push('AUTH_ENABLED must be set to "true" in production.');
+  }
+  if (!(process.env.KEYCLOAK_JWKS_URI || '').trim()) {
+    errors.push('KEYCLOAK_JWKS_URI must be configured for RS256 OIDC verification in production.');
+  }
+  if (!process.env.PGPASSWORD || process.env.PGPASSWORD === 'postgres') {
+    errors.push('PGPASSWORD must be set to a strong non-default secret in production.');
+  }
+  const originRaw = (process.env.CLIENT_ORIGIN || '').trim();
+  if (!originRaw || originRaw === '*') {
+    errors.push('CLIENT_ORIGIN must be configured to an explicit non-wildcard origin in production.');
+  }
+  if (!(process.env.PRIVATE_STORAGE_DIR || '').trim()) {
+    warnings.push('PRIVATE_STORAGE_DIR is using default local directory; mount encrypted persistent storage in production.');
+  }
+
+  return { ok: errors.length === 0, errors, warnings };
+}

@@ -3,7 +3,7 @@
 import { test, describe, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { apiClient } from '../src/api/client.js';
-import { buildPatientPayload } from '../src/api/patients.js';
+import { buildPatientPayload, fetchPatients } from '../src/api/patients.js';
 
 describe('apiClient Suite', () => {
   let calls = [];
@@ -47,13 +47,103 @@ describe('apiClient Suite', () => {
     }
   });
 
-  test('apiClient throws an Error on non-2xx response with server error message', async () => {
+  test('apiClient.get and fetchPatients forward AbortSignal and auth headers to actual fetch()', async () => {
+    const originalFetch = globalThis.fetch;
+    const controller = new AbortController();
+
+    globalThis.fetch = async (url, options) => {
+      calls.push({ url, options });
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: (k) => (k.toLowerCase() === 'content-type' ? 'application/json' : null) },
+        json: async () => ({ success: true, data: [] }),
+      };
+    };
+
+    try {
+      const data = await fetchPatients(
+        { limit: 50 },
+        { signal: controller.signal, headers: { Authorization: 'Bearer test-token' } }
+      );
+
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].url, '/api/patients?limit=50');
+      assert.equal(calls[0].options.method, 'GET');
+      assert.equal(calls[0].options.signal, controller.signal);
+      assert.equal(calls[0].options.headers['Accept'], 'application/json');
+      assert.equal(calls[0].options.headers['Authorization'], 'Bearer test-token');
+      assert.deepEqual(data, { success: true, data: [] });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test('existing callers without signal continue working identically', async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (url, options) => {
+      calls.push({ url, options });
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: (k) => (k.toLowerCase() === 'content-type' ? 'application/json' : null) },
+        json: async () => ({ success: true, data: [{ id: 'p-1' }] }),
+      };
+    };
+
+    try {
+      const data = await fetchPatients({ limit: 20 });
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].url, '/api/patients?limit=20');
+      assert.equal('signal' in calls[0].options, false);
+      assert.deepEqual(data, { success: true, data: [{ id: 'p-1' }] });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test('aborting the controller cancels the underlying fetch request and propagates AbortError', async () => {
+    const originalFetch = globalThis.fetch;
+    const controller = new AbortController();
+    let seenSignal = null;
+
+    globalThis.fetch = (_url, options) => {
+      seenSignal = options?.signal;
+      return new Promise((_resolve, reject) => {
+        options.signal.addEventListener(
+          'abort',
+          () => {
+            const abortErr = new Error('The operation was aborted.');
+            abortErr.name = 'AbortError';
+            reject(abortErr);
+          },
+          { once: true }
+        );
+      });
+    };
+
+    try {
+      const pending = fetchPatients({ limit: 50 }, { signal: controller.signal });
+      assert.equal(seenSignal, controller.signal);
+      controller.abort();
+
+      await assert.rejects(
+        () => pending,
+        (err) => err?.name === 'AbortError'
+      );
+      assert.equal(seenSignal.aborted, true);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test('apiClient throws an Error on non-2xx response with server error message and code', async () => {
     const originalFetch = globalThis.fetch;
     globalThis.fetch = async () => ({
       ok: false,
       status: 400,
       headers: { get: (k) => (k.toLowerCase() === 'content-type' ? 'application/json' : null) },
-      json: async () => ({ error: { message: '"fullName" is required.' } }),
+      json: async () => ({ error: { code: 'BAD_REQUEST', message: '"fullName" is required.' } }),
     });
 
     try {
@@ -64,6 +154,7 @@ describe('apiClient Suite', () => {
         (err) => {
           assert.equal(err.message, '"fullName" is required.');
           assert.equal(err.status, 400);
+          assert.equal(err.code, 'BAD_REQUEST');
           return true;
         }
       );
@@ -142,7 +233,10 @@ describe('Live Backend & Proxy Connectivity Suite', () => {
     assert.equal(json.success, true);
     assert.equal(json.service, 'medicare-pro-backend');
     assert.equal(json.status, 'ok');
-    assert.equal(json.database, 'disconnected', 'Database should accurately report disconnected');
+    assert.ok(
+      json.database === 'connected' || json.database === 'disconnected',
+      'Database should report connected or disconnected'
+    );
   });
 
   test('GET http://127.0.0.1:3000/api/health reaches backend via Vite dev proxy', async () => {
@@ -150,7 +244,7 @@ describe('Live Backend & Proxy Connectivity Suite', () => {
     assert.equal(res.status, 200, 'Proxied health endpoint should return HTTP 200');
     const json = await res.json();
     assert.equal(json.service, 'medicare-pro-backend');
-    assert.equal(json.database, 'disconnected');
+    assert.ok(json.database === 'connected' || json.database === 'disconnected');
   });
 
   test('POST http://127.0.0.1:3000/api/patients validates payload and returns 400 Bad Request on missing fields', async () => {
@@ -166,15 +260,24 @@ describe('Live Backend & Proxy Connectivity Suite', () => {
     assert.match(json.error.message, /fullName/);
   });
 
-  test('POST http://127.0.0.1:3000/api/patients safely handles database disconnect without crashing', async () => {
-    const res = await fetch('http://127.0.0.1:3000/api/patients', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ fullName: 'Ravi Kumar', gender: 'male' }),
-    });
-    assert.equal(res.status, 500, 'Database disconnect should return HTTP 500 Internal Error');
-    const json = await res.json();
-    assert.equal(json.success, false);
-    assert.match(json.error.message, /ECONNREFUSED/);
+  test('GET http://127.0.0.1:3000/api/patients succeeds when DB is connected or returns sanitized 503 when disconnected', async () => {
+    const healthRes = await fetch('http://127.0.0.1:3000/api/health');
+    const health = await healthRes.json();
+
+    const getRes = await fetch('http://127.0.0.1:3000/api/patients?limit=50');
+    const getRaw = await getRes.text();
+    const getJson = JSON.parse(getRaw);
+
+    if (health.database === 'connected') {
+      assert.equal(getRes.status, 200, 'GET /api/patients should return HTTP 200 when DB is connected');
+      assert.equal(getJson.success, true);
+      assert.ok(Array.isArray(getJson.data));
+    } else {
+      assert.equal(getRes.status, 503, 'GET /api/patients should return HTTP 503 when DB is unavailable');
+      assert.equal(getJson.success, false);
+      assert.equal(getJson.error.code, 'DATABASE_UNAVAILABLE');
+      assert.equal(getJson.error.stack, undefined);
+      assert.ok(!/ECONNREFUSED|5432|127\.0\.0\.1|postgres:\/\//i.test(getRaw));
+    }
   });
 });

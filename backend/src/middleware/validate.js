@@ -82,6 +82,26 @@ export function validatePatientCreate(req, res, next) {
   next();
 }
 
+export function validatePatientUpdate(req, res, next) {
+  const b = req.body || {};
+  if (b.fullName !== undefined && (typeof b.fullName !== 'string' || !b.fullName.trim())) {
+    return next(AppError.badRequest('"fullName" must be a non-empty string.'));
+  }
+  if (b.gender !== undefined && !GENDERS.has(b.gender)) {
+    return next(AppError.badRequest(`Invalid "gender". Must be one of: ${[...GENDERS].join(', ')}.`));
+  }
+  if (b.knownAllergies !== undefined && !Array.isArray(b.knownAllergies)) {
+    return next(AppError.badRequest('"knownAllergies" must be an array of strings.'));
+  }
+  if (b.chronicConditions !== undefined && !Array.isArray(b.chronicConditions)) {
+    return next(AppError.badRequest('"chronicConditions" must be an array of strings.'));
+  }
+  if (b.isActive !== undefined && typeof b.isActive !== 'boolean') {
+    return next(AppError.badRequest('"isActive" must be a boolean.'));
+  }
+  next();
+}
+
 export function validateDispenseRequest(req, res, next) {
   const b = req.body || {};
   if (!b.medicineName || typeof b.medicineName !== 'string' || !b.medicineName.trim()) {

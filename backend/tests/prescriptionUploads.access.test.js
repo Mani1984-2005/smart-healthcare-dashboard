@@ -41,11 +41,14 @@ after(async () => {
 describe('Development access mode (AUTH_ENABLED=false)', () => {
   test('routes are reachable and are never treated as authenticated', async () => {
     const res = await fetch(`${baseUrl}?page=1&limit=1`);
-    // Not 401 (dev mode), not 503 (not production). A real DB gives 200;
-    // a down DB gives 500 — both prove the gate did not block access.
+    const json = await res.json().catch(() => null);
+    // Not 401 (dev mode), and not 503 AUTH_REQUIRED (not production).
+    // A real DB gives 200; an unreachable DB gives 503 DATABASE_UNAVAILABLE —
+    // both prove the access gate allowed the request through in dev mode.
+    assert.notEqual(res.status, 401, 'dev mode must not return 401');
     assert.ok(
-      ![401, 503].includes(res.status),
-      `unexpected gate response: ${res.status}`
+      !(res.status === 503 && json?.error?.code === 'AUTH_REQUIRED'),
+      `unexpected auth gate response: ${res.status} ${json?.error?.code}`
     );
   });
 
@@ -75,6 +78,8 @@ describe('Development access mode (AUTH_ENABLED=false)', () => {
 
   test('after leaving production mode the gate opens again (dev)', async () => {
     const res = await fetch(`${baseUrl}?page=1&limit=1`);
-    assert.ok(![401, 503].includes(res.status));
+    const json = await res.json().catch(() => null);
+    assert.notEqual(res.status, 401);
+    assert.ok(!(res.status === 503 && json?.error?.code === 'AUTH_REQUIRED'));
   });
 });

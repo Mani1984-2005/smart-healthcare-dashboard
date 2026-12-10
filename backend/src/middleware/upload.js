@@ -22,13 +22,24 @@ const ALLOWED_MIME_TYPES = new Set([
   'application/pdf',
 ]);
 
+const ALLOWED_EXTENSIONS = new Set([
+  '.jpg',
+  '.jpeg',
+  '.png',
+  '.webp',
+  '.heic',
+  '.heif',
+  '.pdf',
+]);
+
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
     cb(null, UPLOAD_ROOT);
   },
   filename: (req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase() || guessExt(file.mimetype);
-    const uniqueName = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${ext}`;
+    const rawExt = path.extname(String(file.originalname || '')).toLowerCase();
+    const ext = ALLOWED_EXTENSIONS.has(rawExt) ? rawExt : guessExt(file.mimetype);
+    const uniqueName = `${Date.now()}-${crypto.randomBytes(8).toString('hex')}${ext}`;
     file.generatedFilename = uniqueName; // stash for controller use
     cb(null, uniqueName);
   },

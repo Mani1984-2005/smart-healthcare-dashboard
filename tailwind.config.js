@@ -1,13 +1,9 @@
 // FILE PATH: tailwind.config.js
-// REPLACE your existing tailwind.config.js with this file.
-//
-// This extends Tailwind's default theme with the MediCare Pro design system:
-// brand colors, custom shadows, radius scale, and font family.
-// It does NOT remove any Tailwind defaults — your existing utility classes
-// (text-gray-500, bg-white, etc.) will continue to work exactly as before.
+// MediCare Pro — AURA MED Frosted-Glass Healthcare Design System Configuration
 
 /** @type {import('tailwindcss').Config} */
 export default {
+  darkMode: "class",
   content: [
     "./index.html",
     "./src/**/*.{js,ts,jsx,tsx}",
@@ -15,106 +11,109 @@ export default {
   theme: {
     extend: {
       colors: {
-        // Primary — Teal-Indigo (calm, clinical, not generic "medical blue")
+        // Primary — AURA MED Luminous Sky Blue
         primary: {
-          50:  "#EFF7F6",
-          100: "#D8ECEA",
-          200: "#B0D9D5",
-          300: "#7FC0B9",
-          400: "#4A9F97",
-          500: "#2A7D75",
-          600: "#1F6660",
-          700: "#18504C",
-          800: "#123C39",
-          900: "#0B2826",
+          50:  "#EFF7FF",
+          100: "#DBEAFE",
+          200: "#BFDBFE",
+          300: "#8EC5FF",
+          400: "#5DA9FF",
+          500: "#3B93FF",
+          600: "#2589FF",
+          700: "#1D6CE0",
+          800: "#1754B3",
+          900: "#113D85",
         },
-        // Accent — Coral-Amber (warmth, used sparingly for CTAs/highlights)
+        // Accent — Clinical Warm Coral / Heartbeat Highlight
         accent: {
-          50:  "#FFF4ED",
-          100: "#FFE4D1",
-          200: "#FFCBA8",
-          300: "#FFB68A",
-          400: "#F89A5C",
-          500: "#F2823D",
-          600: "#D9651F",
-          700: "#B34F18",
+          50:  "#FFF1F2",
+          100: "#FFE4E6",
+          200: "#FECDD3",
+          300: "#FDA4AF",
+          400: "#FB7185",
+          500: "#F43F5E",
+          600: "#E11D48",
+          700: "#BE123C",
         },
-        // Neutral — warm-tinted gray (not pure gray, feels designed)
+        // Neutral — Crisp Cool Architectural Slate
         neutral: {
-          50:  "#F7FAFA",
-          100: "#EEF3F2",
-          200: "#DEE6E5",
-          300: "#C2CECC",
-          400: "#94A6A3",
-          500: "#66807C",
-          600: "#4D6360",
-          700: "#394A48",
-          800: "#25302F",
-          900: "#131A19",
+          50:  "#F8FAFC",
+          100: "#F1F5F9",
+          200: "#E2E8F0",
+          300: "#CBD5E1",
+          400: "#94A3B8",
+          500: "#64748B",
+          600: "#475569",
+          700: "#334155",
+          800: "#1E293B",
+          900: "#0F172A",
         },
-        // Semantic colors — tonal usage (pair with -50 bg + -700 text)
+        // Semantic clinical status colors
         success: {
-          50:  "#E8F7F0",
-          500: "#1F9D72",
-          700: "#157A58",
+          50:  "#ECFDF5",
+          500: "#10B981",
+          700: "#047857",
         },
         warning: {
-          50:  "#FDF3E1",
-          500: "#D9941F",
-          700: "#A8730E",
+          50:  "#FFFBEB",
+          500: "#F59E0B",
+          700: "#B45309",
         },
         error: {
-          50:  "#FCEAE7",
-          500: "#D9462F",
-          700: "#A8341F",
+          50:  "#FFF1F2",
+          500: "#F43F5E",
+          700: "#BE123C",
         },
         info: {
-          50:  "#E9F4F8",
-          500: "#2A7D9C",
-          700: "#1F5E76",
+          50:  "#EFF7FF",
+          500: "#3B93FF",
+          700: "#1D6CE0",
         },
       },
 
       fontFamily: {
-        sans: ["Inter", "ui-sans-serif", "system-ui", "-apple-system", "sans-serif"],
+        sans: ['"Plus Jakarta Sans"', "-apple-system", "BlinkMacSystemFont", "ui-sans-serif", "system-ui", "sans-serif"],
+        mono: ['"JetBrains Mono"', "ui-monospace", "SFMono-Regular", "monospace"],
       },
 
       fontSize: {
-        // [fontSize, { lineHeight, fontWeight }]
-        display: ["32px", { lineHeight: "40px", fontWeight: "700" }],
-        h1:      ["24px", { lineHeight: "32px", fontWeight: "700" }],
-        h2:      ["18px", { lineHeight: "26px", fontWeight: "600" }],
-        h3:      ["15px", { lineHeight: "22px", fontWeight: "600" }],
-        body:    ["14px", { lineHeight: "21px", fontWeight: "400" }],
-        small:   ["13px", { lineHeight: "18px", fontWeight: "400" }],
-        tiny:    ["11px", { lineHeight: "16px", fontWeight: "500" }],
+        display: ["36px", { lineHeight: "1.1", fontWeight: "300", letterSpacing: "-0.03em" }],
+        h1:      ["26px", { lineHeight: "1.2", fontWeight: "600", letterSpacing: "-0.02em" }],
+        h2:      ["19px", { lineHeight: "1.3", fontWeight: "600", letterSpacing: "-0.01em" }],
+        h3:      ["15px", { lineHeight: "1.4", fontWeight: "600" }],
+        body:    ["14px", { lineHeight: "1.55", fontWeight: "400" }],
+        small:   ["13px", { lineHeight: "1.45", fontWeight: "400" }],
+        tiny:    ["11px", { lineHeight: "1.4", fontWeight: "600" }],
       },
 
       borderRadius: {
-        sm:  "8px",   // inputs, badges
-        md:  "12px",  // buttons
-        lg:  "16px",  // cards
-        xl:  "20px",  // modals
+        sm:  "10px",
+        md:  "14px",
+        lg:  "18px",
+        xl:  "22px",
+        "2xl": "24px",
+        "3xl": "28px",
       },
 
       boxShadow: {
-        soft:  "0 1px 2px rgba(19,26,25,0.04), 0 1px 3px rgba(19,26,25,0.06)",
-        card:  "0 2px 8px rgba(19,26,25,0.06), 0 1px 2px rgba(19,26,25,0.04)",
-        lift:  "0 8px 24px rgba(19,26,25,0.10), 0 2px 6px rgba(19,26,25,0.06)",
-        modal: "0 20px 50px rgba(19,26,25,0.18)",
+        soft:   "0 2px 10px rgba(15, 23, 42, 0.04), 0 1px 2px rgba(15, 23, 42, 0.03)",
+        card:   "0 10px 30px -10px rgba(37, 137, 255, 0.09), 0 1px 3px rgba(15, 23, 42, 0.04)",
+        lift:   "0 16px 36px -12px rgba(37, 137, 255, 0.16), 0 4px 12px rgba(15, 23, 42, 0.05)",
+        studio: "0 30px 70px -12px rgba(12, 74, 158, 0.28), 0 0 0 1px rgba(255, 255, 255, 0.45) inset",
+        pill:   "0 10px 25px -5px rgba(15, 23, 42, 0.09), 0 4px 10px -2px rgba(37, 137, 255, 0.06)",
+        modal:  "0 24px 60px -12px rgba(12, 42, 84, 0.28)",
       },
 
       spacing: {
-        // Supplementing Tailwind's default spacing scale (already 4px-based)
-        // with a couple of extra steps used in the design system.
-        18: "4.5rem", // 72px
-        22: "5.5rem", // 88px
+        18: "4.5rem",
+        22: "5.5rem",
       },
 
       animation: {
-        "fade-in": "fadeIn 0.15s ease-out",
-        "slide-up": "slideUp 0.2s ease-out",
-        "pulse-soft": "pulseSoft 1.8s ease-in-out infinite",
+        "fade-in": "fadeIn 0.2s ease-out",
+        fadeIn: "fadeIn 0.28s ease-out",
+        "slide-up": "slideUp 0.24s cubic-bezier(0.22, 1, 0.36, 1)",
+        "pulse-soft": "pulseSoft 2s ease-in-out infinite",
       },
       keyframes: {
         fadeIn: {

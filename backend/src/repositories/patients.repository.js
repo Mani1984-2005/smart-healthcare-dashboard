@@ -1,4 +1,5 @@
 import pool from '../config/db.js';
+import { dbQuery } from '../utils/dbError.js';
 
 /**
  * Data-access layer for patients. Contains SQL only — no business rules.
@@ -6,14 +7,16 @@ import pool from '../config/db.js';
  */
 
 export async function nextMrn(client = pool) {
-  const { rows } = await client.query(
+  const { rows } = await dbQuery(
+    client,
     `SELECT COALESCE(MAX(SUBSTRING(mrn FROM 5)::INT), 0) + 1 AS next FROM patients WHERE mrn ~ '^MRN-[0-9]+$'`
   );
   return `MRN-${String(rows[0].next).padStart(6, '0')}`;
 }
 
 export async function insertPatient(data, client = pool) {
-  const { rows } = await client.query(
+  const { rows } = await dbQuery(
+    client,
     `INSERT INTO patients (
        mrn, full_name, date_of_birth, gender, phone, email, address, blood_type,
        known_allergies, chronic_conditions, primary_physician,
@@ -30,7 +33,8 @@ export async function insertPatient(data, client = pool) {
 }
 
 export async function updatePatient(id, data, client = pool) {
-  const { rows } = await client.query(
+  const { rows } = await dbQuery(
+    client,
     `UPDATE patients SET
        full_name = COALESCE($2, full_name),
        date_of_birth = COALESCE($3, date_of_birth),
@@ -58,12 +62,12 @@ export async function updatePatient(id, data, client = pool) {
 }
 
 export async function findPatientById(id, client = pool) {
-  const { rows } = await client.query(`SELECT * FROM patients WHERE id = $1`, [id]);
+  const { rows } = await dbQuery(client, `SELECT * FROM patients WHERE id = $1`, [id]);
   return rows[0] || null;
 }
 
 export async function findPatientByMrn(mrn, client = pool) {
-  const { rows } = await client.query(`SELECT * FROM patients WHERE mrn = $1`, [mrn]);
+  const { rows } = await dbQuery(client, `SELECT * FROM patients WHERE mrn = $1`, [mrn]);
   return rows[0] || null;
 }
 
@@ -83,16 +87,22 @@ export async function listPatients({ search, isActive, limit, offset }, client =
   const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
   params.push(limit, offset);
 
-  const { rows } = await client.query(
+  const { rows } = await dbQuery(
+    client,
     `SELECT * FROM patients ${where} ORDER BY created_at DESC LIMIT $${params.length - 1} OFFSET $${params.length}`,
     params
   );
-  const countRes = await client.query(`SELECT COUNT(*)::INT AS total FROM patients ${where}`, params.slice(0, -2));
+  const countRes = await dbQuery(
+    client,
+    `SELECT COUNT(*)::INT AS total FROM patients ${where}`,
+    params.slice(0, -2)
+  );
   return { rows, total: countRes.rows[0].total };
 }
 
 export async function linkPrescriptionToPatient(prescriptionId, patientId, client = pool) {
-  const { rows } = await client.query(
+  const { rows } = await dbQuery(
+    client,
     `UPDATE prescriptions SET patient_id = $2 WHERE id = $1 RETURNING id, patient_id`,
     [prescriptionId, patientId]
   );
@@ -100,7 +110,8 @@ export async function linkPrescriptionToPatient(prescriptionId, patientId, clien
 }
 
 export async function findPrescriptionsByPatient(patientId, client = pool) {
-  const { rows } = await client.query(
+  const { rows } = await dbQuery(
+    client,
     `SELECT id, status, created_at, original_filename FROM prescriptions
      WHERE patient_id = $1 ORDER BY created_at DESC`,
     [patientId]

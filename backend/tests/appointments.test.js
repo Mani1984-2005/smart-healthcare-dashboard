@@ -159,8 +159,8 @@ describe('MediCare Pro Appointments & Doctors Service', () => {
   });
 
   it('HTTP routes reject unauthenticated callers when AUTH_ENABLED=true', async () => {
-    const prevAuth = authEnv.authEnabled;
-    authEnv.authEnabled = true;
+    const prevAuth = process.env.AUTH_ENABLED;
+    process.env.AUTH_ENABLED = 'true';
     const app = express();
     app.use(express.json());
     app.use('/api/doctors', doctorsRoutes);
@@ -176,7 +176,11 @@ describe('MediCare Pro Appointments & Doctors Service', () => {
       assert.equal(r2.status, 401);
     } finally {
       server.close();
-      authEnv.authEnabled = prevAuth;
+      if (prevAuth === undefined) {
+        delete process.env.AUTH_ENABLED;
+      } else {
+        process.env.AUTH_ENABLED = prevAuth;
+      }
     }
   });
 

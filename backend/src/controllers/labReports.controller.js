@@ -1,5 +1,6 @@
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { recordAudit, auditContextFromRequest } from '../services/audit.service.js';
+import { assertTenantOwnership } from '../services/tenantGuard.service.js';
 import * as labService from '../services/labReports.service.js';
 
 export const createLabReport = asyncHandler(async (req, res) => {
@@ -21,6 +22,7 @@ export const createLabReport = asyncHandler(async (req, res) => {
 
 export const getLabReport = asyncHandler(async (req, res) => {
   const { report, safetyFlags } = await labService.getLabReport(req.params.id);
+  assertTenantOwnership(req, report, 'lab report');
   await recordAudit({
     prescriptionId: report.prescription_id,
     action: 'LAB_REPORT_VIEWED',

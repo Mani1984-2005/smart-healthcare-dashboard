@@ -3,16 +3,24 @@ import { authenticate } from '../middleware/auth.js';
 import { requireRole } from '../middleware/authorize.js';
 import { ROLES } from '../config/roles.js';
 import {
-  whoAmI, listRoles, listUserRoles, assignRole, revokeRole, issueDevToken,
+  whoAmI,
+  logout,
+  listRoles,
+  listUserRoles,
+  assignRole,
+  revokeRole,
+  issueDevToken,
 } from '../controllers/rbac.controller.js';
 
 const router = Router();
+const ADMIN_ROLES = [ROLES.ADMIN, ROLES.HOSPITAL_ADMIN, ROLES.PLATFORM_ADMIN];
 
-router.post('/dev-token', issueDevToken); // no auth required — issues the token itself
+router.post('/dev-token', issueDevToken); // dev-only; blocked in production
 router.get('/me', authenticate, whoAmI);
-router.get('/roles', authenticate, requireRole(ROLES.ADMIN), listRoles);
-router.get('/users/:userId/roles', authenticate, requireRole(ROLES.ADMIN), listUserRoles);
-router.post('/users/:userId/roles', authenticate, requireRole(ROLES.ADMIN), assignRole);
-router.delete('/users/:userId/roles/:roleName', authenticate, requireRole(ROLES.ADMIN), revokeRole);
+router.post('/logout', authenticate, logout);
+router.get('/roles', authenticate, requireRole(...ADMIN_ROLES), listRoles);
+router.get('/users/:userId/roles', authenticate, requireRole(...ADMIN_ROLES), listUserRoles);
+router.post('/users/:userId/roles', authenticate, requireRole(...ADMIN_ROLES), assignRole);
+router.delete('/users/:userId/roles/:roleName', authenticate, requireRole(...ADMIN_ROLES), revokeRole);
 
 export default router;

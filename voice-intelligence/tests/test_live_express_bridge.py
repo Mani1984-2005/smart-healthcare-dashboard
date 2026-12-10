@@ -28,15 +28,11 @@ def test_mvi_fastapi_to_real_express_http_bridge() -> None:
     """
     express_script = r"""
 import express from 'express';
-import { authEnv } from './src/config/authEnv.js';
 import { errorHandler } from './src/middleware/errorHandler.js';
 import { verifyAccessToken } from './src/services/keycloakAdapter.service.js';
 import { requireRole } from './src/middleware/authorize.js';
 import { ROLES } from './src/config/roles.js';
 import * as svc from './src/services/appointments.service.js';
-
-authEnv.authEnabled = true;
-authEnv.devJwtSecret = process.env.DEV_JWT_SECRET;
 
 async function authenticateJwtOnly(req, res, next) {
   try {

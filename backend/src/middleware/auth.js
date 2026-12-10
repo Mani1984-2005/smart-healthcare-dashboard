@@ -1,6 +1,7 @@
-import { authEnv } from '../config/authEnv.js';
+import { authEnv, isProductionEnv } from '../config/authEnv.js';
 import { verifyAccessToken } from '../services/keycloakAdapter.service.js';
 import { getOrProvisionUser, resolvePermissions } from '../services/rbac.service.js';
+import { enforceTenantBoundary } from '../services/tenantGuard.service.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { AppError } from '../utils/AppError.js';
 import { logger } from '../utils/logger.js';
@@ -12,18 +13,29 @@ const SYSTEM_USER = {
 };
 
 /**
- * Populates req.user / req.roles / req.permissions from a Bearer JWT.
+ * Populates req.user / req.roles / req.permissions / req.hospitalId from a Bearer JWT.
  *
- * Backward-compatible by design: when AUTH_ENABLED=false (the default,
- * matching Part 1-3A), every request is treated as the system user with
- * full permissions so existing routes keep working unmodified. Flip
- * AUTH_ENABLED=true once Keycloak is provisioned to start enforcing it.
+ * - AUTH_ENABLED=true: enforces verified Bearer token (401 on missing/invalid/revoked).
+ * - AUTH_ENABLED=false + NODE_ENV=production: FAILS CLOSED with 503 AUTH_REQUIRED.
+ * - AUTH_ENABLED=false + non-production: development-only compatibility mode
+ *   attaching SYSTEM_USER so local workflows remain testable before OIDC setup.
  */
 export const authenticate = asyncHandler(async (req, res, next) => {
   if (!authEnv.authEnabled) {
+    if (isProductionEnv()) {
+      return next(
+        new AppError(
+          'Service authentication is not configured. Provision OIDC/Keycloak and set AUTH_ENABLED=true before enabling API access in production.',
+          503,
+          'AUTH_REQUIRED'
+        )
+      );
+    }
+
     req.user = SYSTEM_USER;
     req.roles = ['system'];
     req.permissions = await resolvePermissions(['system']);
+    req.hospitalId = null;
     req.authMode = 'disabled';
     return next();
   }
@@ -49,20 +61,39 @@ export const authenticate = asyncHandler(async (req, res, next) => {
   };
   req.roles = roles;
   req.permissions = await resolvePermissions(roles);
+  req.hospitalId = claims.hospitalId || user?.hospital_id || null;
+  req.authToken = token;
+  req.tokenClaims = claims;
   req.authMode = 'keycloak';
-  next();
+  return enforceTenantBoundary(req, res, next);
 });
 
 /**
- * Same as `authenticate` but never rejects the request — used on routes
- * that behave differently for anonymous vs. identified callers (e.g. QR
- * lookups that patients may hit without being logged in).
+ * Same as `authenticate` but allows anonymous callers without rejecting.
+ * Never grants elevated SYSTEM_USER privileges when AUTH_ENABLED=true or in
+ * production.
  */
 export const authenticateOptional = asyncHandler(async (req, res, next) => {
-  if (!authEnv.authEnabled || !req.headers.authorization) {
+  if (!authEnv.authEnabled) {
+    if (isProductionEnv()) {
+      req.user = null;
+      req.roles = [];
+      req.permissions = [];
+      req.authMode = 'unauthenticated';
+      return next();
+    }
     req.user = SYSTEM_USER;
     req.roles = ['system'];
     req.permissions = await resolvePermissions(['system']);
+    req.authMode = 'disabled';
+    return next();
+  }
+
+  if (!req.headers.authorization) {
+    req.user = null;
+    req.roles = [];
+    req.permissions = [];
+    req.authMode = 'anonymous';
     return next();
   }
 
@@ -71,6 +102,7 @@ export const authenticateOptional = asyncHandler(async (req, res, next) => {
     req.user = null;
     req.roles = [];
     req.permissions = [];
+    req.authMode = 'anonymous';
     return next();
   }
 
@@ -85,11 +117,13 @@ export const authenticateOptional = asyncHandler(async (req, res, next) => {
     req.user = user;
     req.roles = roles;
     req.permissions = await resolvePermissions(roles);
+    req.authMode = 'keycloak';
   } catch (err) {
     logger.debug('Optional auth failed, continuing unauthenticated', { error: err.message });
     req.user = null;
     req.roles = [];
     req.permissions = [];
+    req.authMode = 'anonymous';
   }
   next();
 });

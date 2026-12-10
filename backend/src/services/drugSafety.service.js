@@ -149,7 +149,12 @@ export function detectHighRiskMedicines(medicines) {
 }
 
 /** Computes an overall risk level from everything detected. */
-export function computeRiskLevel({ interactions, allergyWarnings, contraindications, highRiskMedicines }) {
+export function computeRiskLevel({
+  interactions = [],
+  allergyWarnings = [],
+  contraindications = [],
+  highRiskMedicines = [],
+} = {}) {
   if (allergyWarnings.length > 0 || interactions.some((i) => i.severity === 'contraindicated')) return 'critical';
   if (interactions.some((i) => i.severity === 'major') || contraindications.some((c) => c.severity === 'major')) return 'high';
   if (interactions.length > 0 || highRiskMedicines.length > 0) return 'medium';

@@ -1,11 +1,14 @@
 import { Router } from 'express';
+import { authenticate } from '../middleware/auth.js';
+import { requirePermission } from '../middleware/authorize.js';
+import { PERMISSIONS } from '../config/roles.js';
 import { validateUuidParam, validateAnalyzeRequest } from '../middleware/validate.js';
 import { analyzePrescription, getPrescriptionAnalysis } from '../controllers/aiAnalysis.controller.js';
 
 const router = Router();
 
 // Mounted at the same base path as prescriptions.routes.js ('/api/prescriptions')
-router.post('/:id/analyze', validateUuidParam('id'), validateAnalyzeRequest, analyzePrescription);
-router.get('/:id/analysis', validateUuidParam('id'), getPrescriptionAnalysis);
+router.post('/:id/analyze', authenticate, requirePermission(PERMISSIONS.PRESCRIPTION_WRITE), validateUuidParam('id'), validateAnalyzeRequest, analyzePrescription);
+router.get('/:id/analysis', authenticate, requirePermission(PERMISSIONS.PRESCRIPTION_READ), validateUuidParam('id'), getPrescriptionAnalysis);
 
 export default router;

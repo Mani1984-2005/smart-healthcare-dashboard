@@ -1,10 +1,24 @@
-name: CI/CD
+name: CI/CD Release Gate
 
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      deploy_environment:
+        description: "Target deployment environment (staging or production)"
+        required: true
+        default: "staging"
+        type: choice
+        options:
+          - staging
+          - production
+      release_tag:
+        description: "Verified image tag / Git SHA to deploy"
+        required: false
+        type: string
 
 env:
   REGISTRY: ghcr.io
@@ -12,38 +26,32 @@ env:
   IMAGE_FRONTEND: ${{ github.repository }}/medicare-pro-frontend
 
 jobs:
-  lint-and-build-check:
+  frontend-quality-and-tests:
+    name: Frontend Lint, Unit Tests & Production Build
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        workspace: [backend, frontend]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
-          cache: "npm"
-          cache-dependency-path: ${{ matrix.workspace }}/package-lock.json
-      - name: Install
-        working-directory: ${{ matrix.workspace }}
-        run: npm ci
-      - name: Lint
-        if: matrix.workspace == 'frontend'
-        working-directory: frontend
+          node-version: "22"
+      - name: Install frontend dependencies
+        run: npm install --no-audit --no-fund
+      - name: Lint frontend
         run: npm run lint
-      - name: Frontend build check
-        if: matrix.workspace == 'frontend'
-        working-directory: frontend
+      - name: Run frontend unit & contract tests
+        run: npm test
+      - name: Verify production Vite build
         run: npm run build
 
-  backend-integration-test:
+  backend-security-and-integration:
+    name: Backend Migrations, Security & Integration Tests
     runs-on: ubuntu-latest
     services:
       postgres:
         image: postgres:16-alpine
         env:
           POSTGRES_USER: medicare_app
-          POSTGRES_PASSWORD: test_password
+          POSTGRES_PASSWORD: ci_ephemeral_test_password
           POSTGRES_DB: medicare_pro_test
         ports: ["5432:5432"]
         options: >-
@@ -52,28 +60,38 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: { node-version: "20", cache: "npm", cache-dependency-path: backend/package-lock.json }
-      - working-directory: backend
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: backend/package-lock.json
+      - name: Install backend dependencies
+        working-directory: backend
         run: npm ci
-      - name: Run migrations against test DB
+      - name: Run database migrations (idempotency check x2)
         working-directory: backend
         env:
           PGHOST: localhost
           PGUSER: medicare_app
-          PGPASSWORD: test_password
+          PGPASSWORD: ci_ephemeral_test_password
           PGDATABASE: medicare_pro_test
-        run: npm run migrate
-      - name: Run tests
+        run: |
+          npm run migrate
+          npm run migrate
+      - name: Run backend unit, RBAC, tenant-isolation & integration tests
         working-directory: backend
         env:
           PGHOST: localhost
           PGUSER: medicare_app
-          PGPASSWORD: test_password
+          PGPASSWORD: ci_ephemeral_test_password
           PGDATABASE: medicare_pro_test
-        run: npm test --if-present
+        run: npm test
+      - name: Dependency audit (non-blocking report; blocks on critical)
+        working-directory: backend
+        run: npm audit --omit=dev --audit-level=critical
 
   build-and-push:
-    needs: [lint-and-build-check, backend-integration-test]
+    name: Build & Publish Container Artifacts
+    needs: [frontend-quality-and-tests, backend-security-and-integration]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
@@ -82,9 +100,11 @@ jobs:
     strategy:
       matrix:
         include:
-          - context: backend
+          - context: ./backend
+            dockerfile: ./backend/Dockerfile
             image: medicare-pro-backend
-          - context: frontend
+          - context: .
+            dockerfile: ./frontend/Dockerfile
             image: medicare-pro-frontend
     steps:
       - uses: actions/checkout@v4
@@ -96,25 +116,24 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/build-push-action@v6
         with:
-          context: ./${{ matrix.context }}
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
           push: true
           tags: |
             ${{ env.REGISTRY }}/${{ github.repository }}/${{ matrix.image }}:${{ github.sha }}
-            ${{ env.REGISTRY }}/${{ github.repository }}/${{ matrix.image }}:latest
+            ${{ env.REGISTRY }}/${{ github.repository }}/${{ matrix.image }}:rc-latest
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-  # Manual promotion to production: trigger via "Run workflow" or a tag push,
-  # after verifying the `build-and-push` image tag in staging. Kept as a
-  # separate, explicit gate rather than an automatic deploy-on-merge, since
-  # this system handles clinical data.
-  deploy-production:
-    needs: [build-and-push]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+  # Manual promotion ONLY (workflow_dispatch) with GitHub Environment approval.
+  # Production is NEVER auto-deployed on push to main.
+  deploy-approved-release:
+    name: Manual Approved Deployment
+    needs: [frontend-quality-and-tests, backend-security-and-integration]
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     environment:
-      name: production
-      url: https://medicare-pro.example-hospital.org
+      name: ${{ inputs.deploy_environment }}
     steps:
       - uses: actions/checkout@v4
       - name: Set up kubectl
@@ -124,16 +143,19 @@ jobs:
       - name: Run DB migration job
         env:
           KUBECONFIG: kubeconfig
+          TARGET_TAG: ${{ inputs.release_tag || github.sha }}
         run: |
-          sed "s#__TAG__#${{ github.sha }}#g; s#REGISTRY#${{ env.REGISTRY }}/${{ github.repository }}#g" \
+          sed "s#__TAG__#${TARGET_TAG}#g; s#REGISTRY#${{ env.REGISTRY }}/${{ github.repository }}#g" \
             deploy/k8s/40-migrate-job.yaml | kubectl apply -f -
           kubectl wait --for=condition=complete job/db-migrate -n medicare-pro --timeout=180s
           kubectl delete job/db-migrate -n medicare-pro
-      - name: Roll out backend + frontend
+      - name: Roll out backend + frontend and verify readiness
         env:
           KUBECONFIG: kubeconfig
+          TARGET_TAG: ${{ inputs.release_tag || github.sha }}
         run: |
-          kubectl set image deployment/backend backend=${{ env.REGISTRY }}/${{ github.repository }}/medicare-pro-backend:${{ github.sha }} -n medicare-pro
-          kubectl set image deployment/frontend frontend=${{ env.REGISTRY }}/${{ github.repository }}/medicare-pro-frontend:${{ github.sha }} -n medicare-pro
+          kubectl set image deployment/backend backend=${{ env.REGISTRY }}/${{ github.repository }}/medicare-pro-backend:${TARGET_TAG} -n medicare-pro
+          kubectl set image deployment/frontend frontend=${{ env.REGISTRY }}/${{ github.repository }}/medicare-pro-frontend:${TARGET_TAG} -n medicare-pro
           kubectl rollout status deployment/backend -n medicare-pro --timeout=180s
           kubectl rollout status deployment/frontend -n medicare-pro --timeout=180s
+          kubectl exec -n medicare-pro deploy/backend -- node -e "fetch('http://127.0.0.1:5000/api/health/ready').then(r=>process.exit(r.status===200?0:1)).catch(()=>process.exit(1))"
