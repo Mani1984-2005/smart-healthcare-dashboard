@@ -1,0 +1,10 @@
+[project]
+name = "medicare-voice-intelligence"
+version = "0.1.0"
+description = "Local voice intelligence assistant for MediCare Pro."
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra"

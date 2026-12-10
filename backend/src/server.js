@@ -30,6 +30,8 @@ import clinicalAssistantRoutes from './routes/clinicalAssistant.routes.js';
 import notificationRoutes from './routes/notification.routes.js';
 import approvalRoutes from './routes/approval.routes.js';
 import versioningRoutes from './routes/versioning.routes.js';
+import doctorsRoutes from './routes/doctors.routes.js';
+import appointmentsRoutes from './routes/appointments.routes.js';
 import { bootstrapWorkflow } from './workflowBootstrap.js';
 
 const app = express();
@@ -80,6 +82,8 @@ app.use('/api/clinical-assistant', clinicalAssistantRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/approvals', approvalRoutes);
 app.use('/api/versions', versioningRoutes);
+app.use('/api/doctors', doctorsRoutes);
+app.use('/api/appointments', appointmentsRoutes);
 
 // Bootstrap enterprise approval handlers
 bootstrapWorkflow();

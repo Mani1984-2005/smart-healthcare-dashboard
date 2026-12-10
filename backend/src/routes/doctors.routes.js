@@ -1,0 +1,15 @@
+import { Router } from 'express';
+import { authenticate } from '../middleware/auth.js';
+import { requireRole } from '../middleware/authorize.js';
+import { ROLES } from '../config/roles.js';
+import { listDoctors, listSpecialties } from '../controllers/appointments.controller.js';
+
+const router = Router();
+
+router.use(authenticate);
+router.use(requireRole(ROLES.ADMIN, ROLES.DOCTOR, ROLES.NURSE, ROLES.RECEPTIONIST, ROLES.PATIENT, ROLES.SYSTEM));
+
+router.get('/', listDoctors);
+router.get('/specialties', listSpecialties);
+
+export default router;

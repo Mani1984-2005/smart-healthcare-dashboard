@@ -42,7 +42,11 @@ export const authenticate = asyncHandler(async (req, res, next) => {
     tokenRoles: claims.roles,
   });
 
-  req.user = user;
+  req.user = {
+    ...user,
+    tenantId: claims.tenantId || null,
+    patientId: claims.patientId || user.id,
+  };
   req.roles = roles;
   req.permissions = await resolvePermissions(roles);
   req.authMode = 'keycloak';

@@ -57,6 +57,8 @@ export async function verifyAccessToken(rawToken) {
     subject: payload.sub,
     email: payload.email || null,
     fullName: payload.name || payload.preferred_username || null,
+    tenantId: payload.tenant_id || payload.tenantId || null,
+    patientId: payload.patient_id || payload.patientId || null,
     roles,
     raw: payload,
   };
@@ -68,9 +70,12 @@ export async function verifyAccessToken(rawToken) {
  * end without a running Keycloak instance. Disabled automatically once
  * AUTH_ENABLED=true and a real jwksUri is configured.
  */
-export function mintDevToken({ subject, email, fullName, roles = [] }) {
+export function mintDevToken({ subject, email, fullName, roles = [], tenantId = null, patientId = null }) {
+  const claims = { sub: subject, email, name: fullName, realm_access: { roles } };
+  if (tenantId) claims.tenant_id = tenantId;
+  if (patientId) claims.patient_id = patientId;
   return jwt.sign(
-    { sub: subject, email, name: fullName, realm_access: { roles } },
+    claims,
     authEnv.devJwtSecret,
     { expiresIn: '8h' }
   );

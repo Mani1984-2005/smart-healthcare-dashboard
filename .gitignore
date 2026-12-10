@@ -33,3 +33,17 @@ dist-ssr
 
 # Private prescription OCR storage (medical documents — never commit)
 backend/private-prescription-uploads/
+
+# Python / Voice Intelligence (never commit venvs, caches, weights, or audio)
+**/.venv/
+**/venv/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+**/*.wav
+**/*.joblib
+**/*.onnx
+**/*.pt
+**/*.bin
+voice-intelligence/mvi/models/
+voice-intelligence/data/
