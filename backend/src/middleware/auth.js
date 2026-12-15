@@ -54,10 +54,43 @@ export const authenticate = asyncHandler(async (req, res, next) => {
     tokenRoles: claims.roles,
   });
 
+  if (user?.is_active === false) {
+    return next(new AppError('Account is disabled. Contact your administrator.', 403, 'USER_DISABLED'));
+  }
+
+  const hasPatientIdColumn =
+    Boolean(user) && Object.prototype.hasOwnProperty.call(user, 'patient_id');
+  const dbPatientId = user?.patient_id ?? null;
+  const claimPatientId = claims.patientId ?? null;
+  const hasDbPatientId =
+    dbPatientId !== null && dbPatientId !== undefined && String(dbPatientId).trim() !== '';
+  const hasClaimPatientId =
+    claimPatientId !== null && claimPatientId !== undefined && String(claimPatientId).trim() !== '';
+
+  if (
+    hasDbPatientId &&
+    hasClaimPatientId &&
+    String(dbPatientId).trim() !== String(claimPatientId).trim()
+  ) {
+    return next(
+      new AppError(
+        'Forbidden: token patient identity conflicts with verified user mapping.',
+        403,
+        'FORBIDDEN'
+      )
+    );
+  }
+
+  // Never fall back to JWT patient_id when users.patient_id is NULL (or in production).
+  const allowClaimFallback = !isProductionEnv() && !hasPatientIdColumn;
+  const resolvedPatientId = hasDbPatientId
+    ? dbPatientId
+    : (allowClaimFallback && hasClaimPatientId ? claimPatientId : null);
+
   req.user = {
     ...user,
     tenantId: claims.tenantId || null,
-    patientId: claims.patientId || user.id,
+    patientId: resolvedPatientId,
   };
   req.roles = roles;
   req.permissions = await resolvePermissions(roles);
@@ -114,7 +147,38 @@ export const authenticateOptional = asyncHandler(async (req, res, next) => {
       fullName: claims.fullName,
       tokenRoles: claims.roles,
     });
-    req.user = user;
+    if (user?.is_active === false) {
+      return next(new AppError('Account is disabled. Contact your administrator.', 403, 'USER_DISABLED'));
+    }
+    const hasPatientIdColumn =
+      Boolean(user) && Object.prototype.hasOwnProperty.call(user, 'patient_id');
+    const dbPatientId = user?.patient_id ?? null;
+    const claimPatientId = claims.patientId ?? null;
+    const hasDbPatientId =
+      dbPatientId !== null && dbPatientId !== undefined && String(dbPatientId).trim() !== '';
+    const hasClaimPatientId =
+      claimPatientId !== null && claimPatientId !== undefined && String(claimPatientId).trim() !== '';
+    if (
+      hasDbPatientId &&
+      hasClaimPatientId &&
+      String(dbPatientId).trim() !== String(claimPatientId).trim()
+    ) {
+      throw new AppError(
+        'Forbidden: token patient identity conflicts with verified user mapping.',
+        403,
+        'FORBIDDEN'
+      );
+    }
+    const allowClaimFallback = !isProductionEnv() && !hasPatientIdColumn;
+    const resolvedPatientId = hasDbPatientId
+      ? dbPatientId
+      : (allowClaimFallback && hasClaimPatientId ? claimPatientId : null);
+    req.user = {
+      ...user,
+      tenantId: claims.tenantId || null,
+      patientId: resolvedPatientId,
+    };
+    req.hospitalId = claims.hospitalId || user?.hospital_id || null;
     req.roles = roles;
     req.permissions = await resolvePermissions(roles);
     req.authMode = 'keycloak';

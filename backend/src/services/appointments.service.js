@@ -2,7 +2,30 @@ import defaultPool from '../config/db.js';
 import { AppError } from '../utils/AppError.js';
 
 export const DEFAULT_TENANT_ID = '00000000-0000-0000-0000-000000000000';
+const DEFAULT_AVAILABLE_DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday'];
+const DEFAULT_SLOT_TIMES = ['09:00 AM', '10:00 AM', '11:00 AM', '02:00 PM', '03:00 PM', '04:00 PM'];
 const STAFF_ROLES = new Set(['admin', 'doctor', 'nurse', 'receptionist', 'system']);
+
+export async function usesPrismaAppointmentTables(dbPool = defaultPool) {
+  if (!dbPool || dbPool.__isPglite) return false;
+  try {
+    const res = await dbPool.query(
+      `SELECT to_regclass('public."Appointment"') IS NOT NULL AS has_prisma`
+    );
+    return res?.rows?.[0]?.has_prisma === true;
+  } catch {
+    return false;
+  }
+}
+
+function buildPrismaTenantCondition(colName, tenantId, values) {
+  const effectiveTenant = tenantId && tenantId !== DEFAULT_TENANT_ID ? tenantId : null;
+  if (!effectiveTenant) return null;
+  const strict = (process.env.STRICT_TENANT_ISOLATION || 'false').trim().toLowerCase() === 'true';
+  values.push(effectiveTenant);
+  const idx = values.length;
+  return strict ? `${colName} = $${idx}` : `(${colName} = $${idx} OR ${colName} IS NULL)`;
+}
 
 export function resolveTenantId(actor) {
   return actor?.tenantId || DEFAULT_TENANT_ID;
@@ -11,6 +34,14 @@ export function resolveTenantId(actor) {
 export function isStaffActor(actor) {
   const roles = actor?.roles || [];
   return roles.some((r) => STAFF_ROLES.has(String(r).toLowerCase()));
+}
+
+function requireVerifiedPatientId(actor) {
+  const pid = actor?.patientId;
+  if (pid === null || pid === undefined || String(pid).trim() === '') {
+    throw new AppError('Forbidden: verified patient identity is required.', 403, 'FORBIDDEN');
+  }
+  return pid;
 }
 
 export function normalizeAppointmentDate(rawDate) {
@@ -37,6 +68,37 @@ export function normalizeAppointmentDate(rawDate) {
 }
 
 export async function listDoctors({ tenantId = DEFAULT_TENANT_ID, specialty, name }, dbPool = defaultPool) {
+  if (await usesPrismaAppointmentTables(dbPool)) {
+    const conditions = ['"isAvailable" = true'];
+    const values = [];
+    const tenantCond = buildPrismaTenantCondition('hospital_id', tenantId, values);
+    if (tenantCond) conditions.push(tenantCond);
+    if (specialty && String(specialty).trim()) {
+      values.push(String(specialty).trim());
+      conditions.push(`LOWER(specialization) = LOWER($${values.length})`);
+    }
+    if (name && String(name).trim()) {
+      values.push(`%${String(name).trim()}%`);
+      conditions.push(`LOWER(name) LIKE LOWER($${values.length})`);
+    }
+    const { rows } = await dbPool.query(
+      `SELECT id, hospital_id, name, specialization, department, available_days, slot_times
+       FROM "Doctor"
+       WHERE ${conditions.join(' AND ')}
+       ORDER BY name ASC`,
+      values
+    );
+    return rows.map((d) => ({
+      id: d.id,
+      tenantId: d.hospital_id || DEFAULT_TENANT_ID,
+      name: d.name,
+      specialty: d.specialization,
+      department: d.department,
+      availableDays: d.available_days || DEFAULT_AVAILABLE_DAYS,
+      slots: d.slot_times || DEFAULT_SLOT_TIMES,
+    }));
+  }
+
   const conditions = ['tenant_id = $1', 'is_active = true'];
   const values = [tenantId];
   let idx = 2;
@@ -69,6 +131,18 @@ export async function listDoctors({ tenantId = DEFAULT_TENANT_ID, specialty, nam
 }
 
 export async function listSpecialties({ tenantId = DEFAULT_TENANT_ID }, dbPool = defaultPool) {
+  if (await usesPrismaAppointmentTables(dbPool)) {
+    const conditions = ['"isAvailable" = true'];
+    const values = [];
+    const tenantCond = buildPrismaTenantCondition('hospital_id', tenantId, values);
+    if (tenantCond) conditions.push(tenantCond);
+    const { rows } = await dbPool.query(
+      `SELECT DISTINCT specialization AS specialty FROM "Doctor" WHERE ${conditions.join(' AND ')} ORDER BY specialization ASC`,
+      values
+    );
+    return rows.map((r) => r.specialty);
+  }
+
   const { rows } = await dbPool.query(
     `SELECT DISTINCT specialty FROM doctors WHERE tenant_id = $1 AND is_active = true ORDER BY specialty ASC`,
     [tenantId]
@@ -81,6 +155,53 @@ export async function checkAvailability(
   dbPool = defaultPool
 ) {
   const normalizedDate = normalizeAppointmentDate(date || 'tomorrow');
+  if (await usesPrismaAppointmentTables(dbPool)) {
+    const conditions = ['"isAvailable" = true'];
+    const values = [];
+    const tenantCond = buildPrismaTenantCondition('hospital_id', tenantId, values);
+    if (tenantCond) conditions.push(tenantCond);
+    if (doctorId) {
+      values.push(doctorId);
+      conditions.push(`id = $${values.length}`);
+    }
+    if (specialty) {
+      values.push(String(specialty).trim());
+      conditions.push(`LOWER(specialization) = LOWER($${values.length})`);
+    }
+    const doctorsRes = await dbPool.query(
+      `SELECT id, name, specialization, slot_times FROM "Doctor" WHERE ${conditions.join(' AND ')} ORDER BY name ASC`,
+      values
+    );
+    if (doctorsRes.rows.length === 0) return [];
+    const doctorIds = doctorsRes.rows.map((d) => d.id);
+    const bookedRes = await dbPool.query(
+      `SELECT "doctorId", "timeSlot"
+       FROM "Appointment"
+       WHERE "doctorId" = ANY($1::text[])
+         AND date::date = $2::date
+         AND UPPER(status) IN ('SCHEDULED', 'CONFIRMED', 'RESCHEDULED', 'IN_PROGRESS')`,
+      [doctorIds, normalizedDate]
+    );
+    const bookedByDoc = new Map();
+    for (const row of bookedRes.rows) {
+      if (!bookedByDoc.has(row.doctorId)) bookedByDoc.set(row.doctorId, new Set());
+      bookedByDoc.get(row.doctorId).add(String(row.timeSlot).toLowerCase());
+    }
+    return doctorsRes.rows
+      .map((doc) => {
+        const taken = bookedByDoc.get(doc.id) || new Set();
+        const slots = doc.slot_times || DEFAULT_SLOT_TIMES;
+        return {
+          id: doc.id,
+          name: doc.name,
+          specialty: doc.specialization,
+          date: normalizedDate,
+          slots: slots.filter((s) => !taken.has(String(s).toLowerCase())),
+        };
+      })
+      .filter((d) => d.slots.length > 0);
+  }
+
   const conditions = ['tenant_id = $1', 'is_active = true'];
   const values = [tenantId];
   let idx = 2;
@@ -154,10 +275,106 @@ export async function bookAppointment(
 
   const normalizedDate = normalizeAppointmentDate(date);
   const normalizedTime = String(time).trim();
+  const usePrisma = await usesPrismaAppointmentTables(dbPool);
   const client = await dbPool.connect();
 
   try {
     await client.query('BEGIN');
+
+    if (usePrisma) {
+      const numericPatientId = Number(patientId);
+      if (!Number.isInteger(numericPatientId) || numericPatientId <= 0) {
+        throw AppError.badRequest('"patientId" must be a positive integer.');
+      }
+      const effectiveHospitalId = tenantId && tenantId !== DEFAULT_TENANT_ID ? tenantId : null;
+
+      if (idempotencyKey) {
+        const dup = await client.query(
+          `SELECT a.*, d.name AS doctor_name, d.specialization AS specialty
+           FROM "Appointment" a
+           JOIN "Doctor" d ON d.id = a."doctorId"
+           WHERE a."patientId" = $1 AND a.idempotency_key = $2`,
+          [numericPatientId, idempotencyKey]
+        );
+        if (dup.rows.length > 0) {
+          await client.query('COMMIT');
+          return { appointment: serializeAppointment(dup.rows[0]), idempotentReplay: true };
+        }
+      }
+
+      const docConds = ['"isAvailable" = true'];
+      const docVals = [];
+      const docTenantCond = buildPrismaTenantCondition('hospital_id', tenantId, docVals);
+      if (docTenantCond) docConds.push(docTenantCond);
+
+      let targetDoctor;
+      if (doctorId) {
+        docVals.push(doctorId);
+        const dRes = await client.query(
+          `SELECT id, name, specialization FROM "Doctor" WHERE ${docConds.join(' AND ')} AND id = $${docVals.length}`,
+          docVals
+        );
+        targetDoctor = dRes.rows[0];
+      } else if (doctorName) {
+        docVals.push(`%${doctorName.trim()}%`);
+        const dRes = await client.query(
+          `SELECT id, name, specialization FROM "Doctor" WHERE ${docConds.join(' AND ')} AND LOWER(name) LIKE LOWER($${docVals.length}) LIMIT 1`,
+          docVals
+        );
+        targetDoctor = dRes.rows[0];
+      } else if (specialty) {
+        docVals.push(specialty.trim());
+        const dRes = await client.query(
+          `SELECT id, name, specialization FROM "Doctor" WHERE ${docConds.join(' AND ')} AND LOWER(specialization) = LOWER($${docVals.length}) ORDER BY name ASC LIMIT 1`,
+          docVals
+        );
+        targetDoctor = dRes.rows[0];
+      }
+      if (!targetDoctor) {
+        throw AppError.notFound('Requested doctor or specialty is not available.');
+      }
+
+      const conflict = await client.query(
+        `SELECT id FROM "Appointment"
+         WHERE "doctorId" = $1 AND date::date = $2::date
+           AND LOWER("timeSlot") = LOWER($3)
+           AND UPPER(status) IN ('SCHEDULED', 'CONFIRMED', 'RESCHEDULED', 'IN_PROGRESS')
+         FOR UPDATE`,
+        [targetDoctor.id, normalizedDate, normalizedTime]
+      );
+      if (conflict.rows.length > 0) {
+        throw AppError.conflict('Selected doctor slot is already booked.');
+      }
+
+      const insertRes = await client.query(
+        `INSERT INTO "Appointment" (
+           id, "patientId", "doctorId", date, "timeSlot", status, reason,
+           "createdAt", "updatedAt", hospital_id, idempotency_key, created_by
+         ) VALUES (
+           gen_random_uuid()::text, $1, $2, $3::timestamp, $4, 'CONFIRMED', $5,
+           now(), now(), $6, $7, $8
+         ) RETURNING *`,
+        [
+          numericPatientId,
+          targetDoctor.id,
+          normalizedDate,
+          normalizedTime,
+          reason || null,
+          effectiveHospitalId,
+          idempotencyKey || null,
+          actorUserId || null,
+        ]
+      );
+      await client.query('COMMIT');
+      return {
+        appointment: serializeAppointment({
+          ...insertRes.rows[0],
+          doctor_name: targetDoctor.name,
+          specialty: targetDoctor.specialization,
+        }),
+        idempotentReplay: false,
+      };
+    }
 
     // 1. Idempotency check
     if (idempotencyKey) {
@@ -255,9 +472,49 @@ export async function listAppointments(
   dbPool = defaultPool
 ) {
   const staff = isStaffActor(actor);
-  const effectivePatientId = staff ? patientId : (actor?.patientId || actor?.id);
-  if (!staff && patientId && patientId !== effectivePatientId) {
+  const effectivePatientId = staff ? patientId : requireVerifiedPatientId(actor);
+  if (!staff && patientId && String(patientId) !== String(effectivePatientId)) {
     throw new AppError('Forbidden: patients cannot access another patient\'s appointments.', 403, 'FORBIDDEN');
+  }
+
+  if (await usesPrismaAppointmentTables(dbPool)) {
+    const conds = [];
+    const values = [];
+    const tenantCond = buildPrismaTenantCondition('a.hospital_id', tenantId, values);
+    if (tenantCond) conds.push(tenantCond);
+
+    if (appointmentId) {
+      values.push(appointmentId);
+      conds.push(`a.id = $${values.length}`);
+      const { rows } = await dbPool.query(
+        `SELECT a.*, d.name AS doctor_name, d.specialization AS specialty
+         FROM "Appointment" a
+         JOIN "Doctor" d ON d.id = a."doctorId"
+         WHERE ${conds.join(' AND ')}`,
+        values
+      );
+      if (rows.length === 0) throw AppError.notFound('Appointment not found.');
+      const appt = rows[0];
+      if (!staff && String(appt.patientId) !== String(effectivePatientId)) {
+        throw new AppError('Forbidden: you do not own this appointment.', 403, 'FORBIDDEN');
+      }
+      return serializeAppointment(appt);
+    }
+
+    if (effectivePatientId) {
+      values.push(Number(effectivePatientId));
+      conds.push(`a."patientId" = $${values.length}`);
+    }
+    const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
+    const { rows } = await dbPool.query(
+      `SELECT a.*, d.name AS doctor_name, d.specialization AS specialty
+       FROM "Appointment" a
+       JOIN "Doctor" d ON d.id = a."doctorId"
+       ${where}
+       ORDER BY a.date ASC, a."timeSlot" ASC`,
+      values
+    );
+    return rows.map(serializeAppointment);
   }
 
   if (appointmentId) {
@@ -299,9 +556,35 @@ export async function cancelAppointment(
   { tenantId = DEFAULT_TENANT_ID, appointmentId, actor },
   dbPool = defaultPool
 ) {
+  const usePrisma = await usesPrismaAppointmentTables(dbPool);
   const client = await dbPool.connect();
   try {
     await client.query('BEGIN');
+    if (usePrisma) {
+      const conds = ['id = $1'];
+      const vals = [appointmentId];
+      const tenantCond = buildPrismaTenantCondition('hospital_id', tenantId, vals);
+      if (tenantCond) conds.push(tenantCond);
+      const { rows } = await client.query(
+        `SELECT * FROM "Appointment" WHERE ${conds.join(' AND ')} FOR UPDATE`,
+        vals
+      );
+      if (rows.length === 0) throw AppError.notFound('Appointment not found.');
+      const existing = rows[0];
+      if (!isStaffActor(actor) && String(existing.patientId) !== String(requireVerifiedPatientId(actor))) {
+        throw new AppError('Forbidden: cannot cancel another patient\'s appointment.', 403, 'FORBIDDEN');
+      }
+      if (String(existing.status).toUpperCase() === 'CANCELLED') {
+        throw AppError.conflict('Appointment is already cancelled.');
+      }
+      const updated = await client.query(
+        `UPDATE "Appointment" SET status = 'CANCELLED', "updatedAt" = now() WHERE id = $1 RETURNING *`,
+        [appointmentId]
+      );
+      await client.query('COMMIT');
+      return serializeAppointment(updated.rows[0]);
+    }
+
     const { rows } = await client.query(
       `SELECT * FROM appointments WHERE id = $1 AND tenant_id = $2 FOR UPDATE`,
       [appointmentId, tenantId]
@@ -309,7 +592,7 @@ export async function cancelAppointment(
     if (rows.length === 0) throw AppError.notFound('Appointment not found.');
     const existing = rows[0];
 
-    if (!isStaffActor(actor) && existing.patient_id !== (actor?.patientId || actor?.id)) {
+    if (!isStaffActor(actor) && String(existing.patient_id) !== String(requireVerifiedPatientId(actor))) {
       throw new AppError('Forbidden: cannot cancel another patient\'s appointment.', 403, 'FORBIDDEN');
     }
     if (existing.status === 'cancelled') {
@@ -337,10 +620,51 @@ export async function rescheduleAppointment(
   if (!time || !String(time).trim()) throw AppError.badRequest('"time" is required.');
   const normalizedDate = normalizeAppointmentDate(date);
   const normalizedTime = String(time).trim();
+  const usePrisma = await usesPrismaAppointmentTables(dbPool);
 
   const client = await dbPool.connect();
   try {
     await client.query('BEGIN');
+    if (usePrisma) {
+      const conds = ['id = $1'];
+      const vals = [appointmentId];
+      const tenantCond = buildPrismaTenantCondition('hospital_id', tenantId, vals);
+      if (tenantCond) conds.push(tenantCond);
+      const { rows } = await client.query(
+        `SELECT * FROM "Appointment" WHERE ${conds.join(' AND ')} FOR UPDATE`,
+        vals
+      );
+      if (rows.length === 0) throw AppError.notFound('Appointment not found.');
+      const existing = rows[0];
+      if (!isStaffActor(actor) && String(existing.patientId) !== String(requireVerifiedPatientId(actor))) {
+        throw new AppError('Forbidden: cannot reschedule another patient\'s appointment.', 403, 'FORBIDDEN');
+      }
+      if (String(existing.status).toUpperCase() === 'CANCELLED') {
+        throw AppError.conflict('Cancelled appointments cannot be rescheduled.');
+      }
+      const conflict = await client.query(
+        `SELECT id FROM "Appointment"
+         WHERE "doctorId" = $1 AND date::date = $2::date
+           AND LOWER("timeSlot") = LOWER($3)
+           AND id <> $4
+           AND UPPER(status) IN ('SCHEDULED', 'CONFIRMED', 'RESCHEDULED', 'IN_PROGRESS')
+         FOR UPDATE`,
+        [existing.doctorId, normalizedDate, normalizedTime, appointmentId]
+      );
+      if (conflict.rows.length > 0) {
+        throw AppError.conflict('Requested new time slot is already booked.');
+      }
+      const updated = await client.query(
+        `UPDATE "Appointment"
+         SET date = $1::timestamp, "timeSlot" = $2, status = 'RESCHEDULED', "updatedAt" = now()
+         WHERE id = $3
+         RETURNING *`,
+        [normalizedDate, normalizedTime, appointmentId]
+      );
+      await client.query('COMMIT');
+      return serializeAppointment(updated.rows[0]);
+    }
+
     const { rows } = await client.query(
       `SELECT * FROM appointments WHERE id = $1 AND tenant_id = $2 FOR UPDATE`,
       [appointmentId, tenantId]
@@ -348,7 +672,7 @@ export async function rescheduleAppointment(
     if (rows.length === 0) throw AppError.notFound('Appointment not found.');
     const existing = rows[0];
 
-    if (!isStaffActor(actor) && existing.patient_id !== (actor?.patientId || actor?.id)) {
+    if (!isStaffActor(actor) && String(existing.patient_id) !== String(requireVerifiedPatientId(actor))) {
       throw new AppError('Forbidden: cannot reschedule another patient\'s appointment.', 403, 'FORBIDDEN');
     }
     if (existing.status === 'cancelled') {
@@ -390,20 +714,19 @@ export async function rescheduleAppointment(
 
 export function serializeAppointment(a) {
   if (!a) return null;
+  const rawDate = a.appointment_date ?? a.date;
   return {
     id: a.id,
-    tenantId: a.tenant_id,
-    patientId: a.patient_id,
-    doctorId: a.doctor_id,
+    tenantId: a.tenant_id ?? a.hospital_id ?? DEFAULT_TENANT_ID,
+    patientId: a.patient_id ?? a.patientId,
+    doctorId: a.doctor_id ?? a.doctorId,
     doctorName: a.doctor_name || null,
     specialty: a.specialty || null,
-    date: a.appointment_date instanceof Date
-      ? a.appointment_date.toISOString().slice(0, 10)
-      : a.appointment_date,
-    time: a.appointment_time,
+    date: rawDate instanceof Date ? rawDate.toISOString().slice(0, 10) : rawDate,
+    time: a.appointment_time ?? a.timeSlot,
     status: a.status,
     reason: a.reason || null,
-    createdAt: a.created_at,
-    updatedAt: a.updated_at,
+    createdAt: a.created_at ?? a.createdAt,
+    updatedAt: a.updated_at ?? a.updatedAt,
   };
 }

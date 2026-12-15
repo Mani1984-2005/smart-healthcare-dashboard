@@ -41,7 +41,7 @@ async function authenticateJwtOnly(req, res, next) {
     const [scheme, token] = header.split(' ');
     if (scheme !== 'Bearer' || !token) return res.status(401).json({ message: 'Unauthorized' });
     const claims = await verifyAccessToken(token);
-    req.user = { id: claims.subject, patientId: claims.patientId || claims.subject, tenantId: claims.tenantId };
+    req.user = { id: claims.subject, patientId: claims.patientId ?? null, tenantId: claims.tenantId };
     req.roles = claims.roles;
     next();
   } catch (err) {
@@ -121,6 +121,9 @@ app.get('/api/health', (_req, res) => {
   res.json({ success: true, service: 'medicare-pro-backend', status: 'ok', database: 'simulated-in-memory' });
 });
 const roleGuard = [authenticateJwtOnly, requireRole(ROLES.PATIENT, ROLES.DOCTOR, ROLES.ADMIN)];
+app.get('/api/auth/me', authenticateJwtOnly, (req, res) => {
+  res.json({ success: true, data: { user: req.user, roles: req.roles } });
+});
 app.get('/api/doctors', ...roleGuard, async (req, res, next) => {
   try { res.json({ success: true, data: await svc.listDoctors({ specialty: req.query.specialty }, simPool) }); } catch (e) { next(e); }
 });
@@ -129,25 +132,25 @@ app.get('/api/appointments/availability', ...roleGuard, async (req, res, next) =
 });
 app.get('/api/appointments', ...roleGuard, async (req, res, next) => {
   try {
-    const actor = { id: req.user.id, patientId: req.user.patientId || req.user.id, roles: req.roles };
+    const actor = { id: req.user.id, patientId: req.user.patientId ?? null, roles: req.roles };
     res.json({ success: true, data: await svc.listAppointments({ patientId: req.query.patientId, actor }, simPool) });
   } catch (e) { next(e); }
 });
 app.post('/api/appointments', ...roleGuard, async (req, res, next) => {
   try {
-    const r = await svc.bookAppointment({ ...req.body, patientId: req.user.patientId || req.user.id, idempotencyKey: req.headers['idempotency-key'] }, simPool);
+    const r = await svc.bookAppointment({ ...req.body, patientId: req.user.patientId ?? null, idempotencyKey: req.headers['idempotency-key'] }, simPool);
     res.status(r.idempotentReplay ? 200 : 201).json({ success: true, idempotentReplay: r.idempotentReplay, data: r.appointment });
   } catch (e) { next(e); }
 });
 app.patch('/api/appointments/:id/reschedule', ...roleGuard, async (req, res, next) => {
   try {
-    const actor = { id: req.user.id, patientId: req.user.patientId || req.user.id, roles: req.roles };
+    const actor = { id: req.user.id, patientId: req.user.patientId ?? null, roles: req.roles };
     res.json({ success: true, data: await svc.rescheduleAppointment({ appointmentId: req.params.id, date: req.body.date, time: req.body.time, actor }, simPool) });
   } catch (e) { next(e); }
 });
 app.delete('/api/appointments/:id', ...roleGuard, async (req, res, next) => {
   try {
-    const actor = { id: req.user.id, patientId: req.user.patientId || req.user.id, roles: req.roles };
+    const actor = { id: req.user.id, patientId: req.user.patientId ?? null, roles: req.roles };
     res.json({ success: true, cancelled: true, data: await svc.cancelAppointment({ appointmentId: req.params.id, actor }, simPool) });
   } catch (e) { next(e); }
 });
@@ -197,6 +200,17 @@ const server = app.listen(0, '127.0.0.1', () => {
 
             # Unauthenticated request rejected by MVI FastAPI
             assert api.post("/api/v1/voice/converse", json={"text": "check my appointment"}).status_code == 401
+
+            # Patient JWT without patient_id is rejected with 403 (no sub fallback)
+            unmapped_tok = mint_test_jwt(sub="kc-uuid-only", roles=["patient"], aud=None, patient_id=None)
+            assert (
+                api.post(
+                    "/api/v1/voice/converse",
+                    json={"text": "check my appointment"},
+                    headers={"Authorization": f"Bearer {unmapped_tok}"},
+                ).status_code
+                == 403
+            )
 
             # 1. Doctor search across FastAPI -> Express
             doc_res = api.post("/api/v1/voice/converse", json={"text": "Find a cardiologist", "session_id": "e2e-1"}, headers=headers).json()

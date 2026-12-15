@@ -161,6 +161,7 @@ class MVIConfig:
     medicare_doctors_path: str = "/api/doctors"
     medicare_availability_path: str = "/api/appointments/availability"
     auth_enabled: bool = True
+    environment: str = "development"
     jwt_secret: str = ""
     jwt_issuer: str | None = None
     jwt_audience: str | None = "medicare-pro-api"
@@ -178,6 +179,11 @@ class MVIConfig:
     speak_rate_limit_per_minute: int = 30
     converse_rate_limit_per_minute: int = 60
     transcribe_rate_limit_per_minute: int = 30
+
+    @property
+    def is_production(self) -> bool:
+        """Return True when running in production (MVI_ENV > NODE_ENV, case-insensitive)."""
+        return self.environment.strip().lower() == "production"
 
     def __post_init__(self) -> None:
         self.validate()
@@ -321,6 +327,16 @@ class MVIConfig:
             if tts_voice_raw and tts_voice_raw.strip()
             else None
         )
+        # Parse MVI_ENV and NODE_ENV independently; reject conflicting production settings.
+        mvi_env_raw = source.get("MVI_ENV")
+        node_env_raw = source.get("NODE_ENV")
+        mvi_env = mvi_env_raw.strip().lower() if mvi_env_raw and mvi_env_raw.strip() else ""
+        node_env = node_env_raw.strip().lower() if node_env_raw and node_env_raw.strip() else ""
+        if mvi_env and node_env and (mvi_env == "production") != (node_env == "production"):
+            raise ConfigurationError(
+                f"Conflicting environment settings: MVI_ENV={mvi_env!r} and NODE_ENV={node_env!r}."
+            )
+        environment = mvi_env or node_env or "development"
 
         return cls(
             base_dir=BASE_DIR,
@@ -385,6 +401,7 @@ class MVIConfig:
                 "/api/appointments/availability",
             ).strip(),
             auth_enabled=_parse_bool(source, "MVI_AUTH_ENABLED", True),
+            environment=environment,
             jwt_secret=source.get("MVI_JWT_SECRET", "").strip(),
             jwt_issuer=_parse_optional_str(
                 source, "MVI_JWT_ISSUER", None, lowercase=False

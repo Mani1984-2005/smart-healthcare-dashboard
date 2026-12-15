@@ -139,9 +139,9 @@ def _principal_from_payload(payload: dict[str, Any], auth_mode: str) -> AuthPrin
 
     patient_id_raw = payload.get("patient_id") or payload.get("patientId")
     patient_id = (
-        str(patient_id_raw)
-        if patient_id_raw is not None
-        else (subject if "patient" in roles else None)
+        str(patient_id_raw).strip()
+        if patient_id_raw is not None and str(patient_id_raw).strip()
+        else None
     )
     tenant_id_raw = payload.get("tenant_id") or payload.get("tenantId")
     tenant_id = str(tenant_id_raw) if tenant_id_raw is not None else None
@@ -324,8 +324,10 @@ def authenticate_bearer_header(
     """
     Authenticate an HTTP Authorization: Bearer <token> header.
 
-    When keycloak_jwks_uri (or jwks_verifier) is configured, RS256/JWKS is strictly
-    enforced with NO silent fallback to HS256.
+    - When keycloak_jwks_uri (or jwks_verifier) is configured, RS256/JWKS is strictly
+      enforced with NO silent fallback to HS256.
+    - When running in production (config.is_production), RS256/JWKS is mandatory and
+      HS256 fallback is strictly disabled even if jwt_secret is configured.
     """
     if not authorization_header:
         raise AuthenticationError("Missing Authorization header.")
@@ -334,6 +336,10 @@ def authenticate_bearer_header(
         raise AuthenticationError("Malformed Authorization header. Expected Bearer token.")
 
     token = parts[1].strip()
+    if config.is_production and not config.keycloak_jwks_uri:
+        raise AuthenticationError(
+            "OIDC JWKS verification is required in production. Configure MVI_KEYCLOAK_JWKS_URI."
+        )
     if jwks_verifier is not None:
         return jwks_verifier.verify(token)
     if config.keycloak_jwks_uri:
@@ -367,7 +373,11 @@ def authorize_patient_access(
         return requested_patient_id or principal.patient_id or principal.subject
 
     if "patient" in principal.roles:
-        own_id = principal.patient_id or principal.subject
+        if not principal.patient_id or not principal.patient_id.strip():
+            raise AuthorizationError(
+                "Forbidden: verified patient identity is required."
+            )
+        own_id = principal.patient_id.strip()
         if requested_patient_id and requested_patient_id != own_id:
             raise AuthorizationError(
                 "Forbidden: patients cannot access or modify another patient's records."

@@ -29,6 +29,19 @@ def _make_mock_backend(
             raise httpx.ConnectError("Connection refused", request=request)
         if request.url.path == "/api/health":
             return httpx.Response(200, json={"success": True, "status": "ok", "database": "connected"})
+        if request.url.path == "/api/auth/me":
+            return httpx.Response(
+                200,
+                json={
+                    "success": True,
+                    "data": {
+                        "user": {
+                            "id": "usr-101",
+                            "patientId": "pat-101",
+                        }
+                    },
+                },
+            )
         if not appointments_supported and request.url.path.startswith(("/api/appointments", "/api/doctors")):
             return httpx.Response(404, json={"success": False, "message": "Route not implemented"})
         if request.url.path == "/api/appointments/availability":
@@ -236,3 +249,156 @@ def test_transcribe_endpoint_accepts_wav_and_returns_metadata() -> None:
         body = resp.json()
         assert body["text"] == "Check my lab results"
         assert body["language"] == "en"
+
+
+def test_mvi_canonical_identity_resolution_and_fail_closed_guards() -> None:
+    cfg = MVIConfig(jwt_secret=TEST_SECRET)
+
+    def handler_canonical(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/auth/me":
+            auth = request.headers.get("Authorization", "")
+            if auth == f"Bearer {tok_revoked}":
+                return httpx.Response(401, json={"success": False, "message": "Token revoked"})
+            if auth == f"Bearer {tok_unmapped}":
+                return httpx.Response(200, json={"success": True, "data": {"user": {"id": "usr-9", "patientId": None}}})
+            if auth == f"Bearer {tok_staff}":
+                return httpx.Response(200, json={"success": True, "data": {"user": {"id": "doc-1", "patientId": None}}})
+            return httpx.Response(200, json={"success": True, "data": {"user": {"id": "usr-1", "patientId": "101"}}})
+        if request.url.path == "/api/appointments" and request.method == "GET":
+            assert request.url.params.get("patientId") == "101"
+            return httpx.Response(200, json={"success": True, "data": []})
+        return httpx.Response(404, json={"success": False})
+
+    tok_no_claim = mint_test_jwt(sub="kc-sub-1", roles=["patient"], patient_id=None)
+    tok_conflict = mint_test_jwt(sub="kc-sub-1", roles=["patient"], patient_id="999")
+    tok_unmapped = mint_test_jwt(sub="unmapped-sub", roles=["patient"], patient_id=None)
+    tok_revoked = mint_test_jwt(sub="revoked-sub", roles=["patient"], patient_id="101")
+    tok_staff = mint_test_jwt(sub="staff-doc-1", roles=["doctor"], patient_id=None)
+
+    mc = MediCareClient(cfg, transport=httpx.MockTransport(handler_canonical))
+    with TestClient(create_app(cfg, medicare_client=mc)) as api:
+        # 1. Unmapped JWT resolves canonical patientId=101 from /api/auth/me
+        r_ok = api.post(
+            "/api/v1/voice/converse",
+            json={"text": "check my appointment", "session_id": "id-1"},
+            headers={"Authorization": f"Bearer {tok_no_claim}"},
+        )
+        assert r_ok.status_code == 200
+        assert "no appointments" in r_ok.json()["response"].lower()
+
+        # 2. Conflicting JWT patient_id (999) vs DB canonical (101) -> 403
+        r_conflict = api.post(
+            "/api/v1/voice/converse",
+            json={"text": "check my appointment", "session_id": "id-2"},
+            headers={"Authorization": f"Bearer {tok_conflict}"},
+        )
+        assert r_conflict.status_code == 403
+
+        # 3. Missing DB patient mapping -> 403
+        r_unmapped = api.post(
+            "/api/v1/voice/converse",
+            json={"text": "check my appointment", "session_id": "id-3"},
+            headers={"Authorization": f"Bearer {tok_unmapped}"},
+        )
+        assert r_unmapped.status_code == 403
+
+        # 4. Revoked token -> 401
+        r_revoked = api.post(
+            "/api/v1/voice/converse",
+            json={"text": "check my appointment", "session_id": "id-4"},
+            headers={"Authorization": f"Bearer {tok_revoked}"},
+        )
+        assert r_revoked.status_code == 401
+
+        # 5. Staff caller without patient_id remains functional
+        r_staff = api.post(
+            "/api/v1/voice/converse",
+            json={"text": "hello", "session_id": "id-5"},
+            headers={"Authorization": f"Bearer {tok_staff}"},
+        )
+        assert r_staff.status_code == 200
+
+    # 6. Express unavailability fails closed with 503
+    mc_down = MediCareClient(cfg, transport=_make_mock_backend(backend_up=False))
+    with TestClient(create_app(cfg, medicare_client=mc_down)) as api:
+        tok = mint_test_jwt(sub="kc-sub-1", roles=["patient"], patient_id="101")
+        r_down = api.post(
+            "/api/v1/voice/converse",
+            json={"text": "hello", "session_id": "id-down"},
+            headers={"Authorization": f"Bearer {tok}"},
+        )
+        assert r_down.status_code == 503
+
+
+def test_step5_token_revocation_enforced_across_all_protected_endpoints() -> None:
+    cfg = MVIConfig(jwt_secret=TEST_SECRET)
+    tok_valid = mint_test_jwt(sub="pat-101", roles=["patient"], patient_id="pat-101")
+    tok_revoked = mint_test_jwt(sub="revoked-pat", roles=["patient"], patient_id="pat-101")
+    tok_expired = mint_test_jwt(sub="pat-101", roles=["patient"], patient_id="pat-101", exp_offset=-10)
+    tok_staff = mint_test_jwt(sub="doc-1", roles=["doctor"], patient_id=None)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/auth/me":
+            auth = request.headers.get("Authorization", "")
+            if auth == f"Bearer {tok_revoked}":
+                return httpx.Response(401, json={"success": False, "message": "Token revoked"})
+            if auth == f"Bearer {tok_staff}":
+                return httpx.Response(200, json={"success": True, "data": {"user": {"id": "doc-1", "patientId": None}}})
+            return httpx.Response(200, json={"success": True, "data": {"user": {"id": "usr-101", "patientId": "pat-101"}}})
+        return httpx.Response(404, json={"success": False})
+
+    mock_stt = MagicMock()
+    mock_stt.transcribe.return_value = TranscriptionResult(
+        text="hello",
+        language="en",
+        language_probability=0.99,
+        confidence=0.95,
+        duration=0.4,
+        device_used="cpu",
+        compute_type_used="int8",
+        segments_count=1,
+    )
+    buf = io.BytesIO()
+    wavfile.write(buf, 16000, np.zeros(1600, dtype=np.int16))
+    b64_wav = base64.b64encode(buf.getvalue()).decode("ascii")
+
+    mc = MediCareClient(cfg, transport=httpx.MockTransport(handler))
+    with TestClient(
+        create_app(
+            cfg,
+            medicare_client=mc,
+            stt_service=mock_stt,
+            tts_synthesizer=lambda text, **_kw: b"RIFFDATA",
+        )
+    ) as api:
+        # 1. Valid patient and staff tokens succeed across all 4 protected endpoints
+        for tok in (tok_valid, tok_staff):
+            h = {"Authorization": f"Bearer {tok}"}
+            assert api.post("/api/v1/voice/converse", json={"text": "hello"}, headers=h).status_code == 200
+            assert api.post("/api/v1/voice/transcribe", json={"audio_base64": b64_wav}, headers=h).status_code == 200
+            assert api.post("/api/v1/voice/speak", json={"text": "hello"}, headers=h).status_code == 200
+            assert api.delete("/api/v1/voice/sessions/sess-1", headers=h).status_code == 200
+
+        # 2. Revoked and expired tokens are rejected with 401 on ALL 4 protected endpoints
+        for bad_tok in (tok_revoked, tok_expired):
+            h = {"Authorization": f"Bearer {bad_tok}"}
+            assert api.post("/api/v1/voice/converse", json={"text": "hello"}, headers=h).status_code == 401
+            assert api.post("/api/v1/voice/transcribe", json={"audio_base64": b64_wav}, headers=h).status_code == 401
+            assert api.post("/api/v1/voice/speak", json={"text": "hello"}, headers=h).status_code == 401
+            assert api.delete("/api/v1/voice/sessions/sess-1", headers=h).status_code == 401
+
+    # 3. Express unavailability fails closed with 503 on ALL 4 protected endpoints
+    mc_down = MediCareClient(cfg, transport=_make_mock_backend(backend_up=False))
+    with TestClient(
+        create_app(
+            cfg,
+            medicare_client=mc_down,
+            stt_service=mock_stt,
+            tts_synthesizer=lambda text, **_kw: b"RIFFDATA",
+        )
+    ) as api:
+        h = {"Authorization": f"Bearer {tok_valid}"}
+        assert api.post("/api/v1/voice/converse", json={"text": "hello"}, headers=h).status_code == 503
+        assert api.post("/api/v1/voice/transcribe", json={"audio_base64": b64_wav}, headers=h).status_code == 503
+        assert api.post("/api/v1/voice/speak", json={"text": "hello"}, headers=h).status_code == 503
+        assert api.delete("/api/v1/voice/sessions/sess-1", headers=h).status_code == 503

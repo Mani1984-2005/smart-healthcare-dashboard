@@ -5,7 +5,7 @@ from __future__ import annotations
 import base64
 from collections import deque
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import io
 import threading
 import time
@@ -22,7 +22,7 @@ from scipy.io import wavfile
 from mvi import __version__
 from mvi.config import MVIConfig, load_config
 from mvi.dialogue_manager import DialogueManager
-from mvi.medicare_client import MediCareBackendError, MediCareClient
+from mvi.medicare_client import MediCareAuthError, MediCareBackendError, MediCareClient
 from mvi.security import (
     AuthenticationError,
     AuthorizationError,
@@ -224,6 +224,72 @@ def _extract_bearer_token(authorization: str | None) -> str:
     return authorization.split(" ", 1)[1].strip()
 
 
+async def _resolve_canonical_principal(
+    principal: AuthPrincipal,
+    bearer_token: str,
+    client: MediCareClient,
+) -> AuthPrincipal:
+    """Resolve and verify canonical patient identity (and token validity) via Express /api/auth/me."""
+    try:
+        me_payload = await client.get_current_user(bearer_token)
+    except MediCareAuthError as exc:
+        code = (
+            status.HTTP_403_FORBIDDEN
+            if exc.status_code == 403
+            else status.HTTP_401_UNAUTHORIZED
+        )
+        raise HTTPException(status_code=code, detail=str(exc)) from exc
+    except MediCareBackendError as exc:
+        logger.warning(
+            "Identity verification failed against MediCare Pro: %s",
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Unable to verify caller identity with MediCare Pro.",
+        ) from exc
+
+    data_obj = me_payload.get("data")
+    user_obj = (
+        data_obj.get("user")
+        if isinstance(data_obj, dict)
+        else me_payload.get("user")
+    )
+    if not isinstance(user_obj, dict):
+        user_obj = {}
+
+    raw_pid = (
+        user_obj.get("patientId")
+        if user_obj.get("patientId") is not None
+        else user_obj.get("patient_id")
+    )
+    canonical_pid = (
+        str(raw_pid).strip()
+        if raw_pid is not None and str(raw_pid).strip()
+        else None
+    )
+
+    if (
+        canonical_pid is not None
+        and principal.patient_id is not None
+        and principal.patient_id != canonical_pid
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: token patient identity conflicts with verified user mapping.",
+        )
+
+    if principal.is_patient and canonical_pid is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: verified patient identity is required.",
+        )
+
+    if canonical_pid is not None and principal.patient_id != canonical_pid:
+        return replace(principal, patient_id=canonical_pid)
+    return principal
+
+
 def create_app(
     config: MVIConfig | None = None,
     *,
@@ -296,7 +362,7 @@ def create_app(
         allow_headers=["Authorization", "Content-Type"],
     )
 
-    def require_principal(
+    async def require_principal(
         authorization: str | None = Header(default=None),
     ) -> AuthPrincipal:
         if not active_config.auth_enabled:
@@ -305,7 +371,7 @@ def create_app(
                 detail="Authentication must be enabled for protected voice endpoints.",
             )
         try:
-            return authenticate_bearer_header(
+            principal = authenticate_bearer_header(
                 authorization,
                 active_config,
                 jwks_verifier=getattr(app.state, "jwks_verifier", None),
@@ -316,6 +382,10 @@ def create_app(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail=str(exc),
             ) from exc
+
+        token = _extract_bearer_token(authorization)
+        client: MediCareClient = app.state.medicare_client
+        return await _resolve_canonical_principal(principal, token, client)
 
     @app.get("/health", response_model=HealthResponse)
     async def health() -> HealthResponse:
@@ -348,6 +418,9 @@ def create_app(
         principal: AuthPrincipal = Depends(require_principal),
         authorization: str | None = Header(default=None),
     ) -> VoiceConverseResponse:
+        token = _extract_bearer_token(authorization)
+        client: MediCareClient = app.state.medicare_client
+
         try:
             authorize_patient_access(principal, payload.patient_id)
             authorize_tenant_access(principal, payload.tenant_id)
@@ -369,11 +442,9 @@ def create_app(
                 detail="Too many conversation requests. Please retry shortly.",
             )
 
-        token = _extract_bearer_token(authorization)
         session_id = payload.session_id or str(uuid.uuid4())
         manager = session_store.get_or_create(principal.subject, session_id)
 
-        client: MediCareClient = app.state.medicare_client
         turn = await manager.process_turn_with_backend(
             payload.text,
             principal=principal,

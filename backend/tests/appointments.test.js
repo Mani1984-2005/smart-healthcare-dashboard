@@ -14,6 +14,8 @@ import doctorsRoutes from '../src/routes/doctors.routes.js';
 import appointmentsRoutes from '../src/routes/appointments.routes.js';
 import { errorHandler } from '../src/middleware/errorHandler.js';
 import { authEnv } from '../src/config/authEnv.js';
+import { validateEntityIdParam } from '../src/middleware/validate.js';
+import { serializePatient } from '../src/services/patients.service.js';
 
 function createMockPool(queryHandler) {
   const queries = [];
@@ -245,6 +247,125 @@ describe('MediCare Pro Appointments & Doctors Service', () => {
     await assert.rejects(
       () => cancelAppointment({ tenantId: 'tenant-b', appointmentId: 'apt-1', actor: { id: 'admin-b', roles: ['admin'] } }, tenantPool),
       (err) => err.statusCode === 404
+    );
+  });
+
+  it('supports Prisma "Doctor" and "Appointment" tables with integer patientId and text appointmentId', async () => {
+    const prismaPool = createMockPool(async (sql, params) => {
+      if (sql.includes('to_regclass')) return { rows: [{ has_prisma: true }] };
+      if (sql.includes('FROM "Doctor"')) {
+        return { rows: [{ id: 'doc-uuid-text', hospital_id: null, name: 'Dr. Arjun Mehta', specialization: 'Cardiology', department: 'Cardiology', available_days: null, slot_times: null }] };
+      }
+      if (sql.includes('SELECT "doctorId", "timeSlot"')) {
+        return { rows: [{ doctorId: 'doc-uuid-text', timeSlot: '10:00 AM' }] };
+      }
+      if (sql.includes('FOR UPDATE')) return { rows: [] };
+      if (sql.includes('INSERT INTO "Appointment"')) {
+        return {
+          rows: [{
+            id: 'appt-text-1',
+            patientId: params[0],
+            doctorId: params[1],
+            date: new Date('2026-12-22T00:00:00.000Z'),
+            timeSlot: params[3],
+            status: 'CONFIRMED',
+            reason: params[4],
+            hospital_id: params[5],
+          }],
+        };
+      }
+      if (sql.includes('FROM "Appointment" a')) {
+        return {
+          rows: [{
+            id: 'appt-text-1',
+            patientId: 10,
+            doctorId: 'doc-uuid-text',
+            doctor_name: 'Dr. Arjun Mehta',
+            specialty: 'Cardiology',
+            date: new Date('2026-12-22T00:00:00.000Z'),
+            timeSlot: '09:00 AM',
+            status: 'SCHEDULED',
+          }],
+        };
+      }
+      return { rows: [] };
+    });
+
+    const docs = await listDoctors({}, prismaPool);
+    assert.equal(docs[0].name, 'Dr. Arjun Mehta');
+    assert.equal(docs[0].specialty, 'Cardiology');
+    assert.ok(docs[0].slots.includes('09:00 AM'));
+
+    const avail = await checkAvailability({ doctorId: 'doc-uuid-text', date: '2026-12-22' }, prismaPool);
+    assert.equal(avail.length, 1);
+    assert.ok(!avail[0].slots.includes('10:00 AM'));
+
+    const booked = await bookAppointment(
+      { patientId: 10, doctorId: 'doc-uuid-text', date: '2026-12-22', time: '09:00 AM', reason: 'Checkup' },
+      prismaPool
+    );
+    assert.equal(booked.appointment.patientId, 10);
+    assert.equal(booked.appointment.status, 'CONFIRMED');
+
+    // Rejects non-integer patientId in Prisma mode
+    await assert.rejects(
+      () => bookAppointment({ patientId: 'not-an-int', doctorId: 'doc-uuid-text', date: '2026-12-22', time: '09:00 AM' }, prismaPool),
+      (err) => err.statusCode === 400
+    );
+
+    // Enforces cross-patient ownership in Prisma mode
+    await assert.rejects(
+      () => listAppointments({ appointmentId: 'appt-text-1', actor: { patientId: 99, roles: ['patient'] } }, prismaPool),
+      (err) => err.statusCode === 403
+    );
+  });
+
+  it('validates integer/UUID/text IDs and serializes legacy patient columns cleanly', () => {
+    const mw = validateEntityIdParam('id', { allowInt: true, allowUuid: true, allowText: false });
+    let errResult = null;
+    let nextCalled = false;
+    mw({ params: { id: '15' } }, {}, (e) => { if (e) errResult = e; else nextCalled = true; });
+    assert.equal(nextCalled, true);
+    assert.equal(errResult, null);
+
+    nextCalled = false;
+    mw({ params: { id: 'bad/id!' } }, {}, (e) => { if (e) errResult = e; else nextCalled = true; });
+    assert.equal(nextCalled, false);
+    assert.equal(errResult.statusCode, 400);
+
+    const serialized = serializePatient({ id: 15, name: 'Asha Devi', bloodGroup: 'O+', gender: 'female' });
+    assert.equal(serialized.id, 15);
+    assert.equal(serialized.fullName, 'Asha Devi');
+    assert.equal(serialized.bloodType, 'O+');
+  });
+
+  it('rejects unmapped patient callers (missing patientId) with 403 across list, cancel, and reschedule', async () => {
+    const pool = createMockPool(() => ({
+      rows: [
+        {
+          id: 'appt-unmapped-1',
+          tenant_id: 't-1',
+          patient_id: 'usr-uuid-1',
+          doctor_id: 'd-1',
+          appointment_date: '2026-12-20',
+          appointment_time: '09:00 AM',
+          status: 'scheduled',
+        },
+      ],
+    }));
+    const unmappedPatient = { id: 'usr-uuid-1', patientId: null, roles: ['patient'] };
+
+    await assert.rejects(
+      () => listAppointments({ tenantId: 't-1', actor: unmappedPatient }, pool),
+      (err) => err.statusCode === 403
+    );
+    await assert.rejects(
+      () => cancelAppointment({ tenantId: 't-1', appointmentId: 'appt-unmapped-1', actor: unmappedPatient }, pool),
+      (err) => err.statusCode === 403
+    );
+    await assert.rejects(
+      () => rescheduleAppointment({ tenantId: 't-1', appointmentId: 'appt-unmapped-1', date: '2026-12-21', time: '10:00 AM', actor: unmappedPatient }, pool),
+      (err) => err.statusCode === 403
     );
   });
 });
