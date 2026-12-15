@@ -155,4 +155,25 @@ describe('PDF extraction (pdf-parse)', () => {
   test('non-PDF input rejects instead of returning fake text', async () => {
     await assert.rejects(() => ocr.runPdfExtraction(PNG_FIXTURE));
   });
+
+  test('resolveGhostscriptExecutable discovers Ghostscript on PATH and rejects invalid GHOSTSCRIPT_PATH', async () => {
+    const prevGs = process.env.GHOSTSCRIPT_PATH;
+    delete process.env.GHOSTSCRIPT_PATH;
+    try {
+      const exe = await ocr.resolveGhostscriptExecutable();
+      assert.ok(typeof exe === 'string' && exe.length > 0);
+      if (process.platform === 'win32') {
+        assert.match(exe, /^gswin(64|32)c(\.exe)?$/i);
+      }
+
+      process.env.GHOSTSCRIPT_PATH = 'nonexistent-ghostscript-binary-12345';
+      await assert.rejects(
+        () => ocr.resolveGhostscriptExecutable(),
+        /Configured Ghostscript executable .* failed to execute/
+      );
+    } finally {
+      if (prevGs === undefined) delete process.env.GHOSTSCRIPT_PATH;
+      else process.env.GHOSTSCRIPT_PATH = prevGs;
+    }
+  });
 });

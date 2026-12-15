@@ -405,9 +405,15 @@ describe('Phase 1 — Clinical field extraction & confidence scoring', () => {
 // ---------------------------------------------------------------------
 describe('Phase 1 — PDF extraction (embedded, multipage, scanned Ghostscript OCR, corrupt)', () => {
   const workDir = path.join(tempStorageRoot, 'pdf-fixtures');
+  let gsExecutable = null;
 
   before(async () => {
     await fs.mkdir(workDir, { recursive: true });
+    try {
+      gsExecutable = await ocrService.resolveGhostscriptExecutable();
+    } catch {
+      gsExecutable = null;
+    }
   });
 
   after(() => {
@@ -415,10 +421,14 @@ describe('Phase 1 — PDF extraction (embedded, multipage, scanned Ghostscript O
     ocrService.__setPdfPageRendererForTests(null);
   });
 
-  test('extracts page-level text from a multipage embedded-text PDF', async () => {
+  test('extracts page-level text from a multipage embedded-text PDF', async (t) => {
+    if (!gsExecutable) {
+      t.skip('Ghostscript executable not available on PATH — skipping PDF rendering test');
+      return;
+    }
     const samplePdf = path.join(FIXTURES_DIR, 'sample_text_prescription.pdf');
     const pdfPath = path.join(workDir, 'multipage-embedded.pdf');
-    await execFileAsync('gs', [
+    await execFileAsync(gsExecutable, [
       '-dSAFER',
       '-dBATCH',
       '-dNOPAUSE',
@@ -438,7 +448,11 @@ describe('Phase 1 — PDF extraction (embedded, multipage, scanned Ghostscript O
     assert.equal(res.engine, 'pdf-parse');
   });
 
-  test('detects a scanned/image-only PDF, renders pages with REAL Ghostscript, and runs OCR per page', async () => {
+  test('detects a scanned/image-only PDF, renders pages with REAL Ghostscript, and runs OCR per page', async (t) => {
+    if (!gsExecutable) {
+      t.skip('Ghostscript executable not available on PATH — skipping real Ghostscript PDF rendering test');
+      return;
+    }
     // Two graphic-only pages with zero embedded text streams
     const scannedPdfBuf = buildSyntheticPdf([[], []]);
     const pdfPath = path.join(workDir, 'scanned-image-only.pdf');

@@ -217,13 +217,53 @@ const execFileAsync = promisify(execFile);
 const SCANNED_PDF_MIN_TEXT_CHARS = 20;
 const DEFAULT_MAX_SCANNED_PDF_PAGES = 10;
 
+/**
+ * Resolves the Ghostscript executable across Windows and POSIX platforms.
+ * Precedence:
+ *   1. Explicit GHOSTSCRIPT_PATH (or GS_PATH) environment variable
+ *   2. PATH-based discovery (Windows: gswin64c.exe / gswin32c.exe / gs; POSIX: gs)
+ */
+export async function resolveGhostscriptExecutable() {
+  const explicit = (process.env.GHOSTSCRIPT_PATH || process.env.GS_PATH || '').trim();
+  if (explicit) {
+    try {
+      await execFileAsync(explicit, ['--version'], { timeout: 5000 });
+      return explicit;
+    } catch (err) {
+      throw new Error(
+        `Configured Ghostscript executable "${explicit}" failed to execute: ${err.message}`
+      );
+    }
+  }
+
+  const candidates =
+    process.platform === 'win32'
+      ? ['gswin64c.exe', 'gswin64c', 'gswin32c.exe', 'gswin32c', 'gs']
+      : ['gs'];
+
+  for (const candidate of candidates) {
+    try {
+      await execFileAsync(candidate, ['--version'], { timeout: 5000 });
+      return candidate;
+    } catch {
+      // Try next candidate on PATH
+    }
+  }
+
+  throw new Error(
+    `Ghostscript executable not found on PATH (tried: ${candidates.join(', ')}). ` +
+      'Install Ghostscript or set GHOSTSCRIPT_PATH.'
+  );
+}
+
 async function renderPdfPagesWithGhostscript(pdfPath, maxPages = DEFAULT_MAX_SCANNED_PDF_PAGES) {
+  const gsExe = await resolveGhostscriptExecutable();
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'medicare-pdf-ocr-'));
   const outputPattern = path.join(tempDir, 'page-%03d.png');
 
   try {
     await execFileAsync(
-      'gs',
+      gsExe,
       [
         '-dSAFER',
         '-dBATCH',
