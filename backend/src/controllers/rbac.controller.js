@@ -6,6 +6,7 @@ import { revokeToken } from '../services/tokenRevocation.service.js';
 import { ROLES } from '../config/roles.js';
 import * as rbacService from '../services/rbac.service.js';
 import { recordAudit, auditContextFromRequest } from '../services/audit.service.js';
+import { assertTenantOwnership, isPlatformAdmin } from '../services/tenantGuard.service.js';
 
 const ALLOWED_DEV_ROLES = new Set(
   Object.values(ROLES).filter((role) => role !== ROLES.SYSTEM)
@@ -26,7 +27,7 @@ export const whoAmI = asyncHandler(async (req, res) => {
 
 export const logout = asyncHandler(async (req, res) => {
   const result = req.authToken
-    ? revokeToken(req.authToken, req.tokenClaims)
+    ? await revokeToken(req.authToken, req.tokenClaims, req.user?.id)
     : { revokedUntil: new Date().toISOString() };
 
   await recordAudit({
@@ -47,7 +48,11 @@ export const listRoles = asyncHandler(async (req, res) => {
   res.json({ success: true, data: roles });
 });
 
+const PRIVILEGED_PLATFORM_ROLES = new Set([ROLES.PLATFORM_ADMIN, ROLES.SYSTEM]);
+
 export const listUserRoles = asyncHandler(async (req, res) => {
+  const targetUser = await rbacService.getUserById(req.params.userId);
+  assertTenantOwnership(req, targetUser, 'user account');
   const roles = await rbacService.listRolesForUser(req.params.userId);
   res.json({ success: true, data: roles });
 });
@@ -55,6 +60,15 @@ export const listUserRoles = asyncHandler(async (req, res) => {
 export const assignRole = asyncHandler(async (req, res) => {
   const { roleName } = req.body || {};
   if (!roleName) throw AppError.badRequest('"roleName" is required.');
+  if (roleName === ROLES.SYSTEM) {
+    throw new AppError('The "system" role cannot be assigned via API.', 403, 'FORBIDDEN');
+  }
+  if (PRIVILEGED_PLATFORM_ROLES.has(roleName) && !isPlatformAdmin(req.roles)) {
+    throw new AppError('Only platform administrators may assign platform-wide roles.', 403, 'FORBIDDEN');
+  }
+  const targetUser = await rbacService.getUserById(req.params.userId);
+  assertTenantOwnership(req, targetUser, 'user account');
+
   const role = await rbacService.assignRole(req.params.userId, roleName);
   await recordAudit({
     userId: req.user?.id,
@@ -66,6 +80,12 @@ export const assignRole = asyncHandler(async (req, res) => {
 });
 
 export const revokeRole = asyncHandler(async (req, res) => {
+  if (PRIVILEGED_PLATFORM_ROLES.has(req.params.roleName) && !isPlatformAdmin(req.roles)) {
+    throw new AppError('Only platform administrators may revoke platform-wide roles.', 403, 'FORBIDDEN');
+  }
+  const targetUser = await rbacService.getUserById(req.params.userId);
+  assertTenantOwnership(req, targetUser, 'user account');
+
   await rbacService.revokeRole(req.params.userId, req.params.roleName);
   await recordAudit({
     userId: req.user?.id,

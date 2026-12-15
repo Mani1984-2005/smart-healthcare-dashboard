@@ -27,6 +27,7 @@ const ORIGINAL_ENV = {
   PGPASSWORD: process.env.PGPASSWORD,
   CLIENT_ORIGIN: process.env.CLIENT_ORIGIN,
   STRICT_TENANT_ISOLATION: process.env.STRICT_TENANT_ISOLATION,
+  DB_MODE: process.env.DB_MODE,
 };
 
 function restoreEnv() {
@@ -57,9 +58,9 @@ async function withTestServer(mountFn, runFn) {
 }
 
 describe('Phase 4.6 Enterprise Security, Multi-Tenant Isolation & Observability Suite', () => {
-  afterEach(() => {
+  afterEach(async () => {
     restoreEnv();
-    clearRevokedTokensForTests();
+    await clearRevokedTokensForTests();
   });
 
   it('revokes JWT tokens on POST /api/auth/logout and rejects subsequent reuse with 401 TOKEN_REVOKED', async () => {
@@ -104,6 +105,18 @@ describe('Phase 4.6 Enterprise Security, Multi-Tenant Isolation & Observability 
         const replayJson = await replayRes.json();
         assert.equal(replayJson.error.code, 'TOKEN_REVOKED');
         assert.ok(replayJson.error.requestId);
+
+        // 4. Verify durable PostgreSQL storage: hash-only (no raw token), persists across workers
+        const { default: pool } = await import('../src/config/db.js');
+        const { getRevocationStats, isTokenRevoked } = await import('../src/services/tokenRevocation.service.js');
+        const dbRows = await pool.query(`SELECT token_hash, jti, expires_at FROM revoked_tokens`);
+        assert.equal(dbRows.rows.length, 1);
+        assert.equal(dbRows.rows[0].token_hash.length, 64);
+        assert.notEqual(dbRows.rows[0].token_hash, token);
+        assert.equal(await isTokenRevoked(token, null, pool), true);
+        const stats = await getRevocationStats(pool);
+        assert.equal(stats.storage, 'postgresql');
+        assert.equal(stats.activeRevocations, 1);
       }
     );
   });
@@ -323,6 +336,7 @@ describe('Phase 4.6 Enterprise Security, Multi-Tenant Isolation & Observability 
 
   it('fails closed on production config validation when mandatory security variables are missing', () => {
     process.env.NODE_ENV = 'production';
+    delete process.env.DB_MODE;
     process.env.AUTH_ENABLED = 'false';
     delete process.env.KEYCLOAK_JWKS_URI;
     process.env.PGPASSWORD = 'postgres';

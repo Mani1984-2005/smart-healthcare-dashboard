@@ -164,6 +164,7 @@ const server = app.listen(0, '127.0.0.1', () => {
     env["DEV_JWT_SECRET"] = TEST_SECRET
     env["AUTH_ENABLED"] = "true"
     env["NODE_ENV"] = "test"
+    env["DB_MODE"] = "pglite"
 
     proc = subprocess.Popen(
         ["node", "--input-type=module", "-e", express_script],

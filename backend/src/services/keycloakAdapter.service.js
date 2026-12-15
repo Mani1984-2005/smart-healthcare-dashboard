@@ -7,6 +7,8 @@ import { logger } from '../utils/logger.js';
 import { isTokenRevoked } from './tokenRevocation.service.js';
 import { extractTenantIdFromClaims } from './tenantGuard.service.js';
 
+const ALLOWED_OIDC_ALGORITHMS = ['RS256', 'RS384', 'RS512', 'ES256', 'ES384', 'PS256'];
+
 let cachedJwksUri = null;
 let remoteJwks = null;
 
@@ -39,6 +41,7 @@ export async function verifyAccessToken(rawToken) {
   if (jwks) {
     try {
       const { payload: verified } = await jwtVerify(rawToken, jwks, {
+        algorithms: ALLOWED_OIDC_ALGORITHMS,
         issuer: authEnv.keycloak.issuer || undefined,
         audience: authEnv.keycloak.audience || undefined,
       });
@@ -63,8 +66,11 @@ export async function verifyAccessToken(rawToken) {
     }
   }
 
-  if (isTokenRevoked(rawToken, payload)) {
+  if (await isTokenRevoked(rawToken, payload)) {
     throw new AppError('Access token has been revoked. Please sign in again.', 401, 'TOKEN_REVOKED');
+  }
+  if (!payload?.sub || typeof payload.sub !== 'string' || !payload.sub.trim()) {
+    throw new AppError('Access token is missing a valid subject claim.', 401, 'UNAUTHORIZED');
   }
 
   const realmRoles = readClaimPath(payload, authEnv.keycloak.rolesClaimPath) || [];

@@ -107,16 +107,21 @@ router.get(
   '/metrics',
   authenticate,
   requireRole(ROLES.ADMIN, ROLES.HOSPITAL_ADMIN, ROLES.PLATFORM_ADMIN),
-  (req, res) => {
-    res.json({
-      success: true,
-      data: {
-        http: getOperationalMetrics(),
-        databasePool: getPoolMetrics(),
-        tokenRevocation: getRevocationStats(),
-      },
-      timestamp: new Date().toISOString(),
-    });
+  async (req, res, next) => {
+    try {
+      const tokenRevocation = await getRevocationStats();
+      res.json({
+        success: true,
+        data: {
+          http: getOperationalMetrics(),
+          databasePool: getPoolMetrics(),
+          tokenRevocation,
+        },
+        timestamp: new Date().toISOString(),
+      });
+    } catch (err) {
+      next(err);
+    }
   }
 );
 
