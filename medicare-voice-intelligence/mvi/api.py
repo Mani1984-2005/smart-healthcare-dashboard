@@ -7,6 +7,9 @@ from collections import deque
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 import io
+import json
+from pathlib import Path
+import sqlite3
 import threading
 import time
 from typing import Any, Callable
@@ -23,6 +26,12 @@ from mvi import __version__
 from mvi.config import MVIConfig, load_config
 from mvi.dialogue_manager import DialogueManager
 from mvi.medicare_client import MediCareAuthError, MediCareBackendError, MediCareClient
+from mvi.state_store import (
+    RateLimitUnavailableError,
+    SQLiteStateDB,
+    SessionStoreUnavailableError,
+    StaleSessionError,
+)
 from mvi.security import (
     AuthenticationError,
     AuthorizationError,
@@ -59,6 +68,17 @@ class VoiceConverseRequest(BaseModel):
     session_id: str | None = Field(default=None, max_length=100)
     patient_id: str | None = Field(default=None, max_length=64)
     tenant_id: str | None = Field(default=None, max_length=64)
+
+    @field_validator("session_id")
+    @classmethod
+    def _validate_session_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not value.strip():
+            raise ValueError("session_id must not be blank or whitespace-only.")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+            raise ValueError("session_id must not contain control characters.")
+        return value
 
 
 class VoiceConverseResponse(BaseModel):
@@ -108,23 +128,39 @@ class SpeakRequest(BaseModel):
 @dataclass
 class _SessionEntry:
     manager: DialogueManager
+    created_at: float
     last_active: float
+    version: int = 1
 
 
 class SessionStore:
-    """Thread-safe conversation session store with idle-TTL eviction."""
+    """Thread-safe conversation session store with idle-TTL eviction and optional SQLite durability."""
 
     def __init__(
         self,
         ttl_seconds: float,
-        clock: Callable[[], float] = time.monotonic,
+        clock: Callable[[], float] | None = None,
+        db_path: Path | str | None = None,
+        state_db: SQLiteStateDB | None = None,
     ) -> None:
         self._ttl_seconds = ttl_seconds
-        self._clock = clock
         self._lock = threading.Lock()
         self._entries: dict[tuple[str, str], _SessionEntry] = {}
+        self._owns_db = state_db is None and db_path is not None
+        self._db: SQLiteStateDB | None = (
+            state_db if state_db is not None else (SQLiteStateDB(db_path) if db_path is not None else None)
+        )
+        self._clock = (
+            clock
+            if clock is not None
+            else (time.time if self._db is not None else time.monotonic)
+        )
 
-    def _evict_expired_locked(self, now: float) -> int:
+    def close(self) -> None:
+        if self._owns_db and self._db is not None:
+            self._db.close()
+
+    def _evict_expired_memory_locked(self, now: float) -> int:
         expired_keys = [
             key
             for key, entry in self._entries.items()
@@ -135,27 +171,217 @@ class SessionStore:
             entry.manager.state.reset_workflow()
         return len(expired_keys)
 
-    def cleanup_expired(self) -> int:
-        with self._lock:
-            return self._evict_expired_locked(self._clock())
+    def _evict_expired_db_locked(self, conn: sqlite3.Connection, now: float) -> int:
+        """Evict expired SQLite sessions. Caller must hold self._db.lock inside a transaction."""
+        cutoff = now - self._ttl_seconds
+        cur = conn.execute("DELETE FROM mvi_sessions WHERE last_active <= ?", (cutoff,))
+        return cur.rowcount or 0
 
-    def get_or_create(self, subject: str, session_id: str) -> DialogueManager:
+    def cleanup_expired(self) -> int:
+        now = self._clock()
+        if self._db is not None:
+            try:
+                with self._db.lock:
+                    conn = self._db.connection()
+                    conn.execute("BEGIN IMMEDIATE")
+                    try:
+                        evicted = self._evict_expired_db_locked(conn, now)
+                        conn.execute("COMMIT")
+                        return evicted
+                    except Exception:
+                        try:
+                            conn.execute("ROLLBACK")
+                        except sqlite3.Error:
+                            pass
+                        raise
+            except sqlite3.Error as exc:
+                logger.warning("Session store SQLite failure during cleanup: %s", type(exc).__name__)
+                raise SessionStoreUnavailableError(
+                    "Session storage is temporarily unavailable."
+                ) from exc
+        with self._lock:
+            return self._evict_expired_memory_locked(now)
+
+    def load_session(self, subject: str, session_id: str) -> tuple[DialogueManager, int]:
+        """Load an unexpired session and its optimistic-concurrency version, or create a fresh one."""
+        now = self._clock()
+        if self._db is not None:
+            try:
+                with self._db.lock:
+                    conn = self._db.connection()
+                    conn.execute("BEGIN IMMEDIATE")
+                    try:
+                        row = conn.execute(
+                            "SELECT schema_version, version, last_active, state_json FROM mvi_sessions WHERE subject = ? AND session_id = ?",
+                            (subject, session_id),
+                        ).fetchone()
+                        if row is not None:
+                            _schema_ver, version, last_active, state_json = row
+                            if (now - float(last_active)) >= self._ttl_seconds:
+                                conn.execute(
+                                    "DELETE FROM mvi_sessions WHERE subject = ? AND session_id = ?",
+                                    (subject, session_id),
+                                )
+                                row = None
+                            else:
+                                try:
+                                    payload = json.loads(state_json)
+                                    manager = DialogueManager.from_state_dict(payload)
+                                    conn.execute(
+                                        "UPDATE mvi_sessions SET last_active = ? WHERE subject = ? AND session_id = ?",
+                                        (now, subject, session_id),
+                                    )
+                                    conn.execute("COMMIT")
+                                    self._db.maybe_passive_checkpoint_locked()
+                                    return manager, int(version)
+                                except (ValueError, TypeError, KeyError, json.JSONDecodeError):
+                                    conn.execute(
+                                        "DELETE FROM mvi_sessions WHERE subject = ? AND session_id = ?",
+                                        (subject, session_id),
+                                    )
+                                    row = None
+
+                        fresh = DialogueManager()
+                        state_json = json.dumps(fresh.to_state_dict(), separators=(",", ":"))
+                        conn.execute(
+                            """
+                            INSERT INTO mvi_sessions (subject, session_id, schema_version, version, created_at, last_active, state_json)
+                            VALUES (?, ?, ?, 1, ?, ?, ?)
+                            """,
+                            (subject, session_id, DialogueManager.STATE_SCHEMA_VERSION, now, now, state_json),
+                        )
+                        conn.execute("COMMIT")
+                        self._db.maybe_passive_checkpoint_locked()
+                        return fresh, 1
+                    except Exception:
+                        try:
+                            conn.execute("ROLLBACK")
+                        except sqlite3.Error:
+                            pass
+                        raise
+            except sqlite3.Error as exc:
+                logger.warning("Session store SQLite failure during load: %s", type(exc).__name__)
+                raise SessionStoreUnavailableError(
+                    "Session storage is temporarily unavailable."
+                ) from exc
+
         key = (subject, session_id)
         with self._lock:
-            now = self._clock()
-            self._evict_expired_locked(now)
+            self._evict_expired_memory_locked(now)
             entry = self._entries.get(key)
             if entry is None:
-                entry = _SessionEntry(manager=DialogueManager(), last_active=now)
+                entry = _SessionEntry(
+                    manager=DialogueManager(),
+                    created_at=now,
+                    last_active=now,
+                    version=1,
+                )
                 self._entries[key] = entry
             else:
                 entry.last_active = now
-            return entry.manager
+            return entry.manager, entry.version
 
-    def delete(self, subject: str, session_id: str) -> bool:
+    def get_or_create(self, subject: str, session_id: str) -> DialogueManager:
+        manager, _ = self.load_session(subject, session_id)
+        return manager
+
+    def save(
+        self,
+        subject: str,
+        session_id: str,
+        manager: DialogueManager,
+        *,
+        expected_version: int,
+    ) -> int:
+        """Persist updated dialogue state using optimistic concurrency control."""
+        now = self._clock()
+        if self._db is not None:
+            state_json = json.dumps(manager.to_state_dict(), separators=(",", ":"))
+            try:
+                with self._db.lock:
+                    conn = self._db.connection()
+                    conn.execute("BEGIN IMMEDIATE")
+                    try:
+                        cur = conn.execute(
+                            """
+                            UPDATE mvi_sessions
+                            SET schema_version = ?, version = version + 1, last_active = ?, state_json = ?
+                            WHERE subject = ? AND session_id = ? AND version = ?
+                            """,
+                            (
+                                DialogueManager.STATE_SCHEMA_VERSION,
+                                now,
+                                state_json,
+                                subject,
+                                session_id,
+                                expected_version,
+                            ),
+                        )
+                        if (cur.rowcount or 0) == 0:
+                            conn.execute("ROLLBACK")
+                            raise StaleSessionError(
+                                "Session state was modified concurrently; stale write rejected."
+                            )
+                        conn.execute("COMMIT")
+                        self._db.maybe_passive_checkpoint_locked()
+                        return expected_version + 1
+                    except StaleSessionError:
+                        raise
+                    except Exception:
+                        try:
+                            conn.execute("ROLLBACK")
+                        except sqlite3.Error:
+                            pass
+                        raise
+            except StaleSessionError:
+                raise
+            except sqlite3.Error as exc:
+                logger.warning("Session store SQLite failure during save: %s", type(exc).__name__)
+                raise SessionStoreUnavailableError(
+                    "Session storage is temporarily unavailable."
+                ) from exc
+
         key = (subject, session_id)
         with self._lock:
-            self._evict_expired_locked(self._clock())
+            entry = self._entries.get(key)
+            if entry is None or entry.version != expected_version:
+                raise StaleSessionError(
+                    "Session state was modified concurrently; stale write rejected."
+                )
+            entry.manager = manager
+            entry.last_active = now
+            entry.version += 1
+            return entry.version
+
+    def delete(self, subject: str, session_id: str) -> bool:
+        now = self._clock()
+        if self._db is not None:
+            try:
+                with self._db.lock:
+                    conn = self._db.connection()
+                    conn.execute("BEGIN IMMEDIATE")
+                    try:
+                        self._evict_expired_db_locked(conn, now)
+                        cur = conn.execute(
+                            "DELETE FROM mvi_sessions WHERE subject = ? AND session_id = ?",
+                            (subject, session_id),
+                        )
+                        conn.execute("COMMIT")
+                        return (cur.rowcount or 0) > 0
+                    except Exception:
+                        try:
+                            conn.execute("ROLLBACK")
+                        except sqlite3.Error:
+                            pass
+                        raise
+            except sqlite3.Error as exc:
+                logger.warning("Session store SQLite failure during delete: %s", type(exc).__name__)
+                raise SessionStoreUnavailableError(
+                    "Session storage is temporarily unavailable."
+                ) from exc
+        key = (subject, session_id)
+        with self._lock:
+            self._evict_expired_memory_locked(now)
             entry = self._entries.pop(key, None)
             if entry is None:
                 return False
@@ -163,30 +389,93 @@ class SessionStore:
             return True
 
     def active_count(self) -> int:
+        now = self._clock()
+        if self._db is not None:
+            try:
+                with self._db.lock:
+                    conn = self._db.connection()
+                    conn.execute("BEGIN IMMEDIATE")
+                    try:
+                        self._evict_expired_db_locked(conn, now)
+                        row = conn.execute("SELECT COUNT(*) FROM mvi_sessions").fetchone()
+                        conn.execute("COMMIT")
+                        return int(row[0]) if row else 0
+                    except Exception:
+                        try:
+                            conn.execute("ROLLBACK")
+                        except sqlite3.Error:
+                            pass
+                        raise
+            except sqlite3.Error as exc:
+                logger.warning("Session store SQLite failure during active_count: %s", type(exc).__name__)
+                raise SessionStoreUnavailableError(
+                    "Session storage is temporarily unavailable."
+                ) from exc
         with self._lock:
-            self._evict_expired_locked(self._clock())
+            self._evict_expired_memory_locked(now)
             return len(self._entries)
 
     def contains(self, subject: str, session_id: str) -> bool:
+        now = self._clock()
+        if self._db is not None:
+            try:
+                with self._db.lock:
+                    conn = self._db.connection()
+                    conn.execute("BEGIN IMMEDIATE")
+                    try:
+                        self._evict_expired_db_locked(conn, now)
+                        row = conn.execute(
+                            "SELECT 1 FROM mvi_sessions WHERE subject = ? AND session_id = ? LIMIT 1",
+                            (subject, session_id),
+                        ).fetchone()
+                        conn.execute("COMMIT")
+                        return row is not None
+                    except Exception:
+                        try:
+                            conn.execute("ROLLBACK")
+                        except sqlite3.Error:
+                            pass
+                        raise
+            except sqlite3.Error as exc:
+                logger.warning("Session store SQLite failure during contains: %s", type(exc).__name__)
+                raise SessionStoreUnavailableError(
+                    "Session storage is temporarily unavailable."
+                ) from exc
         with self._lock:
-            self._evict_expired_locked(self._clock())
+            self._evict_expired_memory_locked(now)
             return (subject, session_id) in self._entries
 
 
 class _SlidingWindowRateLimiter:
-    """Thread-safe per-subject sliding-window rate limiter with bounded bucket cleanup."""
+    """Thread-safe per-subject sliding-window rate limiter with optional SQLite durability."""
 
     def __init__(
         self,
         max_requests: int,
         window_seconds: float = 60.0,
-        clock: Callable[[], float] = time.monotonic,
+        clock: Callable[[], float] | None = None,
+        db_path: Path | str | None = None,
+        state_db: SQLiteStateDB | None = None,
+        bucket_name: str = "default",
     ) -> None:
         self._max_requests = max_requests
         self._window_seconds = window_seconds
-        self._clock = clock
         self._lock = threading.Lock()
         self._hits: dict[str, deque[float]] = {}
+        self._bucket = bucket_name
+        self._owns_db = state_db is None and db_path is not None
+        self._db: SQLiteStateDB | None = (
+            state_db if state_db is not None else (SQLiteStateDB(db_path) if db_path is not None else None)
+        )
+        self._clock = (
+            clock
+            if clock is not None
+            else (time.time if self._db is not None else time.monotonic)
+        )
+
+    def close(self) -> None:
+        if self._owns_db and self._db is not None:
+            self._db.close()
 
     def _prune_stale_locked(self, cutoff: float) -> None:
         stale_keys: list[str] = []
@@ -199,9 +488,42 @@ class _SlidingWindowRateLimiter:
             self._hits.pop(subject, None)
 
     def allow(self, key: str) -> bool:
+        now = self._clock()
+        cutoff = now - self._window_seconds
+        if self._db is not None:
+            try:
+                with self._db.lock:
+                    conn = self._db.connection()
+                    conn.execute("BEGIN IMMEDIATE")
+                    try:
+                        # Clean up only expired entries; never delete active-window records
+                        conn.execute(
+                            "DELETE FROM mvi_rate_limits WHERE bucket = ? AND ts <= ?",
+                            (self._bucket, cutoff),
+                        )
+                        row = conn.execute(
+                            "SELECT COUNT(*) FROM mvi_rate_limits WHERE bucket = ? AND subject = ? AND ts > ?",
+                            (self._bucket, key, cutoff),
+                        ).fetchone()
+                        count = int(row[0]) if row else 0
+                        if count >= self._max_requests:
+                            conn.execute("COMMIT")
+                            return False
+                        conn.execute(
+                            "INSERT INTO mvi_rate_limits (bucket, subject, ts) VALUES (?, ?, ?)",
+                            (self._bucket, key, now),
+                        )
+                        conn.execute("COMMIT")
+                        self._db.maybe_passive_checkpoint_locked()
+                        return True
+                    except Exception:
+                        conn.execute("ROLLBACK")
+                        raise
+            except sqlite3.Error as exc:
+                logger.error("Rate-limit SQLite backend error (%s); failing closed.", type(exc).__name__)
+                raise RateLimitUnavailableError("Rate limiting backend is unavailable.") from exc
+
         with self._lock:
-            now = self._clock()
-            cutoff = now - self._window_seconds
             self._prune_stale_locked(cutoff)
             bucket = self._hits.setdefault(key, deque())
             if len(bucket) >= self._max_requests:
@@ -210,8 +532,32 @@ class _SlidingWindowRateLimiter:
             return True
 
     def tracked_subjects(self) -> int:
+        cutoff = self._clock() - self._window_seconds
+        if self._db is not None:
+            try:
+                with self._db.lock:
+                    conn = self._db.connection()
+                    conn.execute("BEGIN IMMEDIATE")
+                    try:
+                        conn.execute(
+                            "DELETE FROM mvi_rate_limits WHERE bucket = ? AND ts <= ?",
+                            (self._bucket, cutoff),
+                        )
+                        row = conn.execute(
+                            "SELECT COUNT(DISTINCT subject) FROM mvi_rate_limits WHERE bucket = ? AND ts > ?",
+                            (self._bucket, cutoff),
+                        ).fetchone()
+                        conn.execute("COMMIT")
+                        return int(row[0]) if row else 0
+                    except Exception:
+                        conn.execute("ROLLBACK")
+                        raise
+            except sqlite3.Error as exc:
+                logger.error("Rate-limit SQLite backend error (%s); failing closed.", type(exc).__name__)
+                raise RateLimitUnavailableError("Rate limiting backend is unavailable.") from exc
+
         with self._lock:
-            self._prune_stale_locked(self._clock() - self._window_seconds)
+            self._prune_stale_locked(cutoff)
             return len(self._hits)
 
 
@@ -296,28 +642,40 @@ def create_app(
     medicare_client: MediCareClient | None = None,
     stt_service: STTService | None = None,
     tts_synthesizer: Callable[..., bytes] | None = None,
-    clock: Callable[[], float] = time.monotonic,
+    clock: Callable[[], float] = time.time,
 ) -> FastAPI:
     """Create and configure the MVI FastAPI application."""
     active_config = config if config is not None else load_config()
+    state_db = (
+        SQLiteStateDB(active_config.state_db_path)
+        if active_config.state_db_path is not None
+        else None
+    )
     session_store = SessionStore(
         ttl_seconds=active_config.session_idle_ttl_seconds,
         clock=clock,
+        state_db=state_db,
     )
     speak_limiter = _SlidingWindowRateLimiter(
         max_requests=active_config.speak_rate_limit_per_minute,
         window_seconds=60.0,
         clock=clock,
+        state_db=state_db,
+        bucket_name="speak",
     )
     converse_limiter = _SlidingWindowRateLimiter(
         max_requests=active_config.converse_rate_limit_per_minute,
         window_seconds=60.0,
         clock=clock,
+        state_db=state_db,
+        bucket_name="converse",
     )
     transcribe_limiter = _SlidingWindowRateLimiter(
         max_requests=active_config.transcribe_rate_limit_per_minute,
         window_seconds=60.0,
         clock=clock,
+        state_db=state_db,
+        bucket_name="transcribe",
     )
     active_synthesizer = (
         tts_synthesizer if tts_synthesizer is not None else synthesize_wav_bytes
@@ -348,6 +706,8 @@ def create_app(
         finally:
             if owns_client and app.state.medicare_client is not None:
                 await app.state.medicare_client.aclose()
+            if state_db is not None:
+                state_db.close()
 
     app = FastAPI(
         title="MediCare Voice Intelligence API",
@@ -435,7 +795,14 @@ def create_app(
                 detail=str(exc),
             ) from exc
 
-        if not converse_limiter.allow(principal.subject):
+        try:
+            allowed = converse_limiter.allow(principal.subject)
+        except RateLimitUnavailableError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Rate limiting service is temporarily unavailable.",
+            ) from exc
+        if not allowed:
             logger.warning("Converse rate limit exceeded for subject=%s", principal.subject)
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -443,7 +810,13 @@ def create_app(
             )
 
         session_id = payload.session_id or str(uuid.uuid4())
-        manager = session_store.get_or_create(principal.subject, session_id)
+        try:
+            manager, expected_version = session_store.load_session(principal.subject, session_id)
+        except SessionStoreUnavailableError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Session storage is temporarily unavailable.",
+            ) from exc
 
         turn = await manager.process_turn_with_backend(
             payload.text,
@@ -463,7 +836,31 @@ def create_app(
         )
 
         if turn.should_exit:
-            session_store.delete(principal.subject, session_id)
+            try:
+                session_store.delete(principal.subject, session_id)
+            except SessionStoreUnavailableError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Session storage is temporarily unavailable.",
+                ) from exc
+        else:
+            try:
+                session_store.save(
+                    principal.subject,
+                    session_id,
+                    manager,
+                    expected_version=expected_version,
+                )
+            except StaleSessionError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Session state was updated concurrently. Please retry your request.",
+                ) from exc
+            except SessionStoreUnavailableError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Session storage is temporarily unavailable.",
+                ) from exc
 
         return VoiceConverseResponse(
             session_id=session_id,
@@ -481,7 +878,14 @@ def create_app(
         payload: AudioTranscribeRequest,
         principal: AuthPrincipal = Depends(require_principal),
     ) -> AudioTranscribeResponse:
-        if not transcribe_limiter.allow(principal.subject):
+        try:
+            allowed = transcribe_limiter.allow(principal.subject)
+        except RateLimitUnavailableError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Rate limiting service is temporarily unavailable.",
+            ) from exc
+        if not allowed:
             logger.warning("Transcribe rate limit exceeded for subject=%s", principal.subject)
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -535,7 +939,14 @@ def create_app(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Offline speech synthesis is disabled.",
             )
-        if not speak_limiter.allow(principal.subject):
+        try:
+            allowed = speak_limiter.allow(principal.subject)
+        except RateLimitUnavailableError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Rate limiting service is temporarily unavailable.",
+            ) from exc
+        if not allowed:
             logger.warning("Speak rate limit exceeded for subject=%s", principal.subject)
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -592,7 +1003,13 @@ def create_app(
         session_id: str,
         principal: AuthPrincipal = Depends(require_principal),
     ) -> SessionDeleteResponse:
-        existed = session_store.delete(principal.subject, session_id)
+        try:
+            existed = session_store.delete(principal.subject, session_id)
+        except SessionStoreUnavailableError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Session storage is temporarily unavailable.",
+            ) from exc
         return SessionDeleteResponse(deleted=existed, session_id=session_id)
 
     return app

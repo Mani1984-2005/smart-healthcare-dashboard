@@ -90,9 +90,57 @@ class DialogueTurnResult:
 class DialogueManager:
     """Stateful multi-turn dialogue manager for MediCare Voice Intelligence."""
 
+    STATE_SCHEMA_VERSION = 1
+
     def __init__(self) -> None:
         self.state = ConversationState()
         self._candidate_doctors: list[dict[str, Any]] = []
+
+    def to_state_dict(self) -> dict[str, Any]:
+        """Serialize operational dialogue state without raw transcript history."""
+        return {
+            "schema_version": self.STATE_SCHEMA_VERSION,
+            "state": self.state.state.value,
+            "active_intent": self.state.active_intent,
+            "slots": dict(self.state.slots),
+            "awaiting_confirmation": bool(self.state.awaiting_confirmation),
+            "candidate_doctors": [dict(d) for d in self._candidate_doctors],
+        }
+
+    @classmethod
+    def from_state_dict(cls, payload: dict[str, Any]) -> "DialogueManager":
+        """Restore DialogueManager from a validated state dict; raises ValueError if invalid."""
+        if not isinstance(payload, dict):
+            raise ValueError("Dialogue state payload must be a mapping.")
+        if payload.get("schema_version") != cls.STATE_SCHEMA_VERSION:
+            raise ValueError(f"Unsupported state schema_version: {payload.get('schema_version')!r}")
+        raw_state = payload.get("state")
+        if not isinstance(raw_state, str):
+            raise ValueError("Dialogue state missing valid 'state' string.")
+        dialogue_state = DialogueState(raw_state)
+        active_intent = payload.get("active_intent")
+        if active_intent is not None and not isinstance(active_intent, str):
+            raise ValueError("Dialogue state 'active_intent' must be string or None.")
+        slots = payload.get("slots")
+        if not isinstance(slots, dict):
+            raise ValueError("Dialogue state 'slots' must be a mapping.")
+        awaiting = payload.get("awaiting_confirmation")
+        if not isinstance(awaiting, bool):
+            raise ValueError("Dialogue state 'awaiting_confirmation' must be a boolean.")
+        candidates = payload.get("candidate_doctors", [])
+        if not isinstance(candidates, list) or not all(isinstance(d, dict) for d in candidates):
+            raise ValueError("Dialogue state 'candidate_doctors' must be a list of mappings.")
+
+        manager = cls()
+        manager.state = ConversationState(
+            state=dialogue_state,
+            active_intent=active_intent,
+            slots=dict(slots),
+            awaiting_confirmation=awaiting,
+            history=[],
+        )
+        manager._candidate_doctors = [dict(d) for d in candidates]
+        return manager
 
     def process_turn(
         self, text: str, *, low_confidence: bool = False

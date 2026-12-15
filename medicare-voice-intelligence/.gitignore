@@ -32,3 +32,10 @@ htmlcov/
 Thumbs.db
 .vscode/
 .idea/
+
+# Local SQLite state & WAL files
+*.sqlite
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+.mvi_state.*

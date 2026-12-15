@@ -1,5 +1,7 @@
 """Unit tests for mvi.config."""
 
+from pathlib import Path
+
 import pytest
 
 from mvi.config import ConfigurationError, MVIConfig, load_config
@@ -62,3 +64,12 @@ def test_noise_suppression_is_disabled_by_default() -> None:
 def test_noise_suppression_can_be_enabled_from_env() -> None:
     config = load_config({"MVI_NOISE_SUPPRESSION": "true"})
     assert config.noise_suppression_enabled is True
+
+
+def test_state_db_path_resolves_relative_against_base_dir(tmp_path: Path) -> None:
+    rel_cfg = load_config({"MVI_STATE_DB_PATH": "data/mvi_state.sqlite3"})
+    assert rel_cfg.state_db_path == (rel_cfg.base_dir / "data/mvi_state.sqlite3")
+
+    abs_target = (tmp_path / "custom.sqlite3").resolve()
+    abs_cfg = load_config({"MVI_STATE_DB_PATH": str(abs_target)})
+    assert abs_cfg.state_db_path == abs_target

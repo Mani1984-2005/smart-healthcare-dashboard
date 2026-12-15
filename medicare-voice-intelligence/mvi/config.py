@@ -179,6 +179,7 @@ class MVIConfig:
     speak_rate_limit_per_minute: int = 30
     converse_rate_limit_per_minute: int = 60
     transcribe_rate_limit_per_minute: int = 30
+    state_db_path: Path | None = None
 
     @property
     def is_production(self) -> bool:
@@ -338,6 +339,15 @@ class MVIConfig:
             )
         environment = mvi_env or node_env or "development"
 
+        state_db_raw = source.get("MVI_STATE_DB_PATH")
+        if state_db_raw is not None and state_db_raw.strip().lower() in {"none", ":memory:", "memory"}:
+            state_db_path: Path | None = None
+        elif state_db_raw and state_db_raw.strip():
+            candidate = Path(state_db_raw.strip())
+            state_db_path = candidate if candidate.is_absolute() else (BASE_DIR / candidate)
+        else:
+            state_db_path = BASE_DIR / ".mvi_state.sqlite3"
+
         return cls(
             base_dir=BASE_DIR,
             venv_dir=venv_dir,
@@ -436,6 +446,7 @@ class MVIConfig:
             transcribe_rate_limit_per_minute=_parse_int(
                 source, "MVI_TRANSCRIBE_RATE_LIMIT_PER_MINUTE", 30
             ),
+            state_db_path=state_db_path,
         )
 
 
