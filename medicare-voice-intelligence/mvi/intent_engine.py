@@ -274,6 +274,42 @@ def normalize_appointment_date(
     return parsed.isoformat(), None
 
 
+_NAMED_TIME_SLOTS: dict[str, str] = {
+    "morning": "09:00 AM",
+    "afternoon": "02:00 PM",
+    "evening": "04:00 PM",
+}
+
+
+def normalize_appointment_time(raw_time: str) -> str:
+    """
+    Normalize natural or 24-hour time expressions into canonical 'HH:MM AM/PM'
+    (e.g., '3 pm' -> '03:00 PM', '15:00' -> '03:00 PM', 'morning' -> '09:00 AM').
+    """
+    cleaned = re.sub(r"\s+", " ", raw_time.strip().lower()).replace("a.m.", "am").replace("p.m.", "pm")
+    if cleaned in _NAMED_TIME_SLOTS:
+        return _NAMED_TIME_SLOTS[cleaned]
+
+    m_ampm = re.fullmatch(r"(\d{1,2})(?::(\d{2}))?\s*(am|pm)", cleaned)
+    if m_ampm:
+        hour = int(m_ampm.group(1))
+        minute = int(m_ampm.group(2) or "0")
+        meridiem = m_ampm.group(3).upper()
+        if 1 <= hour <= 12 and 0 <= minute <= 59:
+            return f"{hour:02d}:{minute:02d} {meridiem}"
+
+    m_24h = re.fullmatch(r"(\d{1,2}):(\d{2})", cleaned)
+    if m_24h:
+        hour = int(m_24h.group(1))
+        minute = int(m_24h.group(2))
+        if 0 <= hour <= 23 and 0 <= minute <= 59:
+            meridiem = "AM" if hour < 12 else "PM"
+            hour_12 = hour % 12 or 12
+            return f"{hour_12:02d}:{minute:02d} {meridiem}"
+
+    return raw_time.strip()
+
+
 def extract_entities(
     text: str,
     *,
@@ -302,7 +338,7 @@ def extract_entities(
         candidate = doc_match.group(1)
         stop_words = {
             "appointment", "available", "availability", "near", "in", "for",
-            "please", "today", "tomorrow", "who", "that", "here",
+            "please", "today", "tomorrow", "who", "that", "here", "at", "on",
         }
         parts = [p for p in candidate.split() if p not in stop_words]
         if parts:

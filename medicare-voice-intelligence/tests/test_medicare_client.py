@@ -19,6 +19,7 @@ from mvi.medicare_client import (
 @pytest.mark.anyio
 async def test_medicare_client_patient_and_appointment_endpoints() -> None:
     captured_requests: list[tuple[str, str, dict]] = []
+    seen_post_keys: dict[str, int] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
         captured_requests.append((request.method, request.url.path, dict(request.headers)))
@@ -32,7 +33,12 @@ async def test_medicare_client_patient_and_appointment_endpoints() -> None:
                 json={"success": True, "data": [{"id": "doc-1", "name": "Dr. Maya Lin", "specialty": "dermatology"}]},
             )
         if request.url.path == "/api/appointments" and request.method == "POST":
-            return httpx.Response(201, json={"success": True, "data": {"id": "APT-501", "status": "booked"}})
+            if request.headers.get("Idempotency-Key") == "conflict-key":
+                return httpx.Response(409, json={"success": False, "message": "Selected doctor slot is already booked."})
+            if seen_post_keys.get("count", 0) > 0:
+                return httpx.Response(200, json={"success": True, "idempotentReplay": True, "data": {"id": "APT-501", "status": "booked"}})
+            seen_post_keys["count"] = seen_post_keys.get("count", 0) + 1
+            return httpx.Response(201, json={"success": True, "idempotentReplay": False, "data": {"id": "APT-501", "status": "booked"}})
         if request.url.path == "/api/appointments/APT-501" and request.method == "DELETE":
             return httpx.Response(200, json={"success": True, "cancelled": True})
         if request.url.path == "/api/appointments/APT-501/reschedule" and request.method == "PATCH":
@@ -60,8 +66,20 @@ async def test_medicare_client_patient_and_appointment_endpoints() -> None:
         )
         assert booked["data"]["id"] == "APT-501"
 
-        # Duplicate booking with identical parameters must be blocked by idempotency guard
-        with pytest.raises(MediCareConflictError, match="idempotency"):
+        # Identical legitimate retry returns 200 idempotentReplay with the existing booking
+        replayed = await client.book_appointment(
+            patient_id="pat-1",
+            doctor_name="Dr. Maya Lin",
+            specialty="dermatology",
+            date="tomorrow",
+            time="10 am",
+            token="tok-123",
+        )
+        assert replayed["idempotentReplay"] is True
+        assert replayed["data"]["id"] == "APT-501"
+
+        # Genuine slot conflict from backend raises MediCareConflictError (409)
+        with pytest.raises(MediCareConflictError, match="already booked"):
             await client.book_appointment(
                 patient_id="pat-1",
                 doctor_name="Dr. Maya Lin",
@@ -69,6 +87,7 @@ async def test_medicare_client_patient_and_appointment_endpoints() -> None:
                 date="tomorrow",
                 time="10 am",
                 token="tok-123",
+                idempotency_key="conflict-key",
             )
 
         resched = await client.reschedule_appointment(

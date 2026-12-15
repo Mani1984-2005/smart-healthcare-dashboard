@@ -67,6 +67,44 @@ export function normalizeAppointmentDate(rawDate) {
   throw AppError.badRequest(`Invalid appointment date format: "${rawDate}". Use YYYY-MM-DD, today, or tomorrow.`);
 }
 
+const NAMED_TIME_SLOTS = {
+  morning: '09:00 AM',
+  afternoon: '02:00 PM',
+  evening: '04:00 PM',
+};
+
+export function normalizeAppointmentTime(rawTime) {
+  if (!rawTime || typeof rawTime !== 'string') {
+    throw AppError.badRequest('"time" is required.');
+  }
+  const cleaned = rawTime.trim().toLowerCase().replace(/\s+/g, ' ').replace(/a\.m\./g, 'am').replace(/p\.m\./g, 'pm');
+  if (!cleaned) {
+    throw AppError.badRequest('"time" is required.');
+  }
+  if (NAMED_TIME_SLOTS[cleaned]) {
+    return NAMED_TIME_SLOTS[cleaned];
+  }
+  const ampm = cleaned.match(/^(\d{1,2})(?::(\d{2}))?\s*(am|pm)$/);
+  if (ampm) {
+    const hour = Number(ampm[1]);
+    const minute = Number(ampm[2] ?? '0');
+    if (hour >= 1 && hour <= 12 && minute >= 0 && minute <= 59) {
+      return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')} ${ampm[3].toUpperCase()}`;
+    }
+  }
+  const h24 = cleaned.match(/^(\d{1,2}):(\d{2})$/);
+  if (h24) {
+    const hour = Number(h24[1]);
+    const minute = Number(h24[2]);
+    if (hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59) {
+      const meridiem = hour < 12 ? 'AM' : 'PM';
+      const hour12 = hour % 12 || 12;
+      return `${String(hour12).padStart(2, '0')}:${String(minute).padStart(2, '0')} ${meridiem}`;
+    }
+  }
+  return rawTime.trim();
+}
+
 export async function listDoctors({ tenantId = DEFAULT_TENANT_ID, specialty, name }, dbPool = defaultPool) {
   if (await usesPrismaAppointmentTables(dbPool)) {
     const conditions = ['"isAvailable" = true'];
@@ -185,7 +223,7 @@ export async function checkAvailability(
     const bookedByDoc = new Map();
     for (const row of bookedRes.rows) {
       if (!bookedByDoc.has(row.doctorId)) bookedByDoc.set(row.doctorId, new Set());
-      bookedByDoc.get(row.doctorId).add(String(row.timeSlot).toLowerCase());
+      bookedByDoc.get(row.doctorId).add(normalizeAppointmentTime(String(row.timeSlot)).toLowerCase());
     }
     return doctorsRes.rows
       .map((doc) => {
@@ -196,7 +234,7 @@ export async function checkAvailability(
           name: doc.name,
           specialty: doc.specialization,
           date: normalizedDate,
-          slots: slots.filter((s) => !taken.has(String(s).toLowerCase())),
+          slots: slots.filter((s) => !taken.has(normalizeAppointmentTime(String(s)).toLowerCase())),
         };
       })
       .filter((d) => d.slots.length > 0);
@@ -237,13 +275,13 @@ export async function checkAvailability(
   const bookedByDoc = new Map();
   for (const row of bookedRes.rows) {
     if (!bookedByDoc.has(row.doctor_id)) bookedByDoc.set(row.doctor_id, new Set());
-    bookedByDoc.get(row.doctor_id).add(row.appointment_time.toLowerCase());
+    bookedByDoc.get(row.doctor_id).add(normalizeAppointmentTime(String(row.appointment_time)).toLowerCase());
   }
 
   return doctorsRes.rows
     .map((doc) => {
       const taken = bookedByDoc.get(doc.id) || new Set();
-      const openSlots = (doc.slot_times || []).filter((s) => !taken.has(String(s).toLowerCase()));
+      const openSlots = (doc.slot_times || []).filter((s) => !taken.has(normalizeAppointmentTime(String(s)).toLowerCase()));
       return {
         id: doc.id,
         name: doc.full_name,
@@ -274,7 +312,7 @@ export async function bookAppointment(
   if (!time || !String(time).trim()) throw AppError.badRequest('"time" is required.');
 
   const normalizedDate = normalizeAppointmentDate(date);
-  const normalizedTime = String(time).trim();
+  const normalizedTime = normalizeAppointmentTime(time);
   const usePrisma = await usesPrismaAppointmentTables(dbPool);
   const client = await dbPool.connect();
 
@@ -553,7 +591,7 @@ export async function listAppointments(
 }
 
 export async function cancelAppointment(
-  { tenantId = DEFAULT_TENANT_ID, appointmentId, actor },
+  { tenantId = DEFAULT_TENANT_ID, appointmentId, reason = null, actor },
   dbPool = defaultPool
 ) {
   const usePrisma = await usesPrismaAppointmentTables(dbPool);
@@ -578,8 +616,8 @@ export async function cancelAppointment(
         throw AppError.conflict('Appointment is already cancelled.');
       }
       const updated = await client.query(
-        `UPDATE "Appointment" SET status = 'CANCELLED', "updatedAt" = now() WHERE id = $1 RETURNING *`,
-        [appointmentId]
+        `UPDATE "Appointment" SET status = 'CANCELLED', reason = COALESCE($2, reason), "updatedAt" = now() WHERE id = $1 RETURNING *`,
+        [appointmentId, reason || null]
       );
       await client.query('COMMIT');
       return serializeAppointment(updated.rows[0]);
@@ -600,8 +638,8 @@ export async function cancelAppointment(
     }
 
     const updated = await client.query(
-      `UPDATE appointments SET status = 'cancelled' WHERE id = $1 AND tenant_id = $2 RETURNING *`,
-      [appointmentId, tenantId]
+      `UPDATE appointments SET status = 'cancelled', reason = COALESCE($3, reason) WHERE id = $1 AND tenant_id = $2 RETURNING *`,
+      [appointmentId, tenantId, reason || null]
     );
     await client.query('COMMIT');
     return serializeAppointment(updated.rows[0]);
@@ -619,7 +657,7 @@ export async function rescheduleAppointment(
 ) {
   if (!time || !String(time).trim()) throw AppError.badRequest('"time" is required.');
   const normalizedDate = normalizeAppointmentDate(date);
-  const normalizedTime = String(time).trim();
+  const normalizedTime = normalizeAppointmentTime(time);
   const usePrisma = await usesPrismaAppointmentTables(dbPool);
 
   const client = await dbPool.connect();

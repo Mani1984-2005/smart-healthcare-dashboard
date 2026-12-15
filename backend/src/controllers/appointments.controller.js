@@ -6,8 +6,9 @@ import * as appointmentsService from '../services/appointments.service.js';
 function actorFromRequest(req) {
   return {
     id: req.user?.id || null,
-    patientId: req.user?.patientId || req.user?.id || null,
-    tenantId: req.user?.tenantId || appointmentsService.DEFAULT_TENANT_ID,
+    patientId: req.user?.patientId ?? req.user?.patient_id ?? null,
+    tenantId: req.hospitalId || req.user?.hospital_id || req.user?.tenantId || appointmentsService.DEFAULT_TENANT_ID,
+    hospitalId: req.hospitalId || req.user?.hospital_id || null,
     roles: req.roles || [],
   };
 }
@@ -43,8 +44,18 @@ export const bookAppointment = asyncHandler(async (req, res) => {
   const actor = actorFromRequest(req);
   const staff = appointmentsService.isStaffActor(actor);
   const requestedPatientId = req.body?.patientId;
-  if (!staff && requestedPatientId && requestedPatientId !== actor.patientId) {
-    throw new AppError("Forbidden: patients cannot book appointments for another patient.", 403, 'FORBIDDEN');
+  if (!staff) {
+    if (actor.patientId === null || actor.patientId === undefined || String(actor.patientId).trim() === '') {
+      throw new AppError('Forbidden: verified patient identity is required.', 403, 'FORBIDDEN');
+    }
+    if (
+      requestedPatientId !== undefined &&
+      requestedPatientId !== null &&
+      String(requestedPatientId).trim() !== '' &&
+      String(requestedPatientId).trim() !== String(actor.patientId).trim()
+    ) {
+      throw new AppError("Forbidden: patients cannot book appointments for another patient.", 403, 'FORBIDDEN');
+    }
   }
 
   const effectivePatientId = staff ? (requestedPatientId || actor.patientId) : actor.patientId;
@@ -98,14 +109,17 @@ export const getAppointment = asyncHandler(async (req, res) => {
 
 export const cancelAppointment = asyncHandler(async (req, res) => {
   const actor = actorFromRequest(req);
+  const rawReason = req.body?.reason ?? req.query?.reason;
+  const reason = rawReason ? String(rawReason).trim().slice(0, 500) : null;
   const data = await appointmentsService.cancelAppointment({
     tenantId: actor.tenantId,
     appointmentId: req.params.id,
+    reason,
     actor,
   });
   await recordAudit({
     action: 'APPOINTMENT_CANCELLED',
-    details: { appointmentId: data.id },
+    details: { appointmentId: data.id, ...(reason ? { reason } : {}) },
     ...auditContextFromRequest(req),
   });
   res.json({ success: true, cancelled: true, data });

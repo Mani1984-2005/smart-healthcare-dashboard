@@ -402,3 +402,56 @@ def test_step5_token_revocation_enforced_across_all_protected_endpoints() -> Non
         assert api.post("/api/v1/voice/transcribe", json={"audio_base64": b64_wav}, headers=h).status_code == 503
         assert api.post("/api/v1/voice/speak", json={"text": "hello"}, headers=h).status_code == 503
         assert api.delete("/api/v1/voice/sessions/sess-1", headers=h).status_code == 503
+
+
+def test_stage1_ambiguous_doctor_clarification_and_exact_doctor_id_propagation() -> None:
+    import json
+
+    cfg = MVIConfig(jwt_secret=TEST_SECRET)
+    tok = mint_test_jwt(sub="pat-101", roles=["patient"], patient_id="pat-101")
+    booked_payloads: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/auth/me":
+            return httpx.Response(200, json={"success": True, "data": {"user": {"id": "usr-101", "patientId": "pat-101"}}})
+        if request.url.path == "/api/appointments/availability":
+            return httpx.Response(
+                200,
+                json={
+                    "success": True,
+                    "data": [
+                        {"id": "doc-alpha", "name": "Dr. Alpha Rao", "specialty": "cardiology", "slots": ["09:00 AM"]},
+                        {"id": "doc-beta", "name": "Dr. Beta Rao", "specialty": "cardiology", "slots": ["10:00 AM"]},
+                    ],
+                },
+            )
+        if request.url.path == "/api/appointments" and request.method == "POST":
+            booked_payloads.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(201, json={"success": True, "data": {"id": "APT-777", "status": "confirmed"}})
+        return httpx.Response(404, json={"success": False})
+
+    mc = MediCareClient(cfg, transport=httpx.MockTransport(handler))
+    with TestClient(create_app(cfg, medicare_client=mc)) as api:
+        h = {"Authorization": f"Bearer {tok}"}
+
+        r1 = api.post("/api/v1/voice/converse", json={"text": "I want to book a cardiology appointment tomorrow", "session_id": "ambig-1"}, headers=h)
+        assert r1.status_code == 200
+        assert "Dr. Alpha Rao" in r1.json()["response"] and "Dr. Beta Rao" in r1.json()["response"]
+
+        # Ambiguous surname "Dr. Rao" at 10 am must ask for clarification instead of guessing
+        r2 = api.post("/api/v1/voice/converse", json={"text": "Dr. Rao at 10 am", "session_id": "ambig-1"}, headers=h)
+        assert r2.status_code == 200
+        assert "multiple doctors" in r2.json()["response"].lower()
+        assert r2.json()["awaiting_confirmation"] is False
+
+        # Exact doctor name resolves doctor_id="doc-beta" and canonical time "10:00 AM"
+        r3 = api.post("/api/v1/voice/converse", json={"text": "Dr. Beta Rao", "session_id": "ambig-1"}, headers=h)
+        assert r3.status_code == 200
+        assert r3.json()["awaiting_confirmation"] is True
+
+        r4 = api.post("/api/v1/voice/converse", json={"text": "yes, confirm", "session_id": "ambig-1"}, headers=h)
+        assert r4.status_code == 200
+        assert r4.json()["action_ready"] is True
+        assert len(booked_payloads) == 1
+        assert booked_payloads[0]["doctorId"] == "doc-beta"
+        assert booked_payloads[0]["time"] == "10:00 AM"

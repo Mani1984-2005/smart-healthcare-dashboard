@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 
 from mvi.config import MVIConfig
+from mvi.intent_engine import normalize_appointment_time
 from mvi.security import get_phi_safe_logger
 
 
@@ -57,9 +58,6 @@ class MediCareClient:
             timeout=httpx.Timeout(config.medicare_timeout_seconds),
             transport=transport,
         )
-        # Local idempotency cache for duplicate booking protection when backend
-        # doesn't implement Idempotency-Key deduplication itself.
-        self._booking_idempotency_cache: dict[str, dict[str, Any]] = {}
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -252,7 +250,8 @@ class MediCareClient:
         date: str,
         time: str,
     ) -> str:
-        raw = f"{patient_id}|{doctor_id or ''}|{specialty or ''}|{date}|{time}"
+        canonical_time = normalize_appointment_time(time)
+        raw = f"{patient_id}|{doctor_id or ''}|{specialty or ''}|{date}|{canonical_time}"
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
 
     async def book_appointment(
@@ -268,18 +267,14 @@ class MediCareClient:
         reason: str | None = None,
         idempotency_key: str | None = None,
     ) -> dict[str, Any]:
+        canonical_time = normalize_appointment_time(time)
         key = idempotency_key or self.build_booking_idempotency_key(
             patient_id=patient_id,
             doctor_id=doctor_id,
             specialty=specialty,
             date=date,
-            time=time,
+            time=canonical_time,
         )
-        if key in self._booking_idempotency_cache:
-            raise MediCareConflictError(
-                "Duplicate appointment booking request blocked by idempotency protection.",
-                status_code=409,
-            )
 
         body = {
             "patientId": patient_id,
@@ -287,20 +282,18 @@ class MediCareClient:
             "doctorName": doctor_name,
             "specialty": specialty,
             "date": date,
-            "time": time,
+            "time": canonical_time,
             "reason": reason,
         }
         clean_body = {k: v for k, v in body.items() if v is not None}
 
-        result = await self._request(
+        return await self._request(
             "POST",
             self.config.medicare_appointments_path,
             token=token,
             json_body=clean_body,
             extra_headers={"Idempotency-Key": key},
         )
-        self._booking_idempotency_cache[key] = result
-        return result
 
     async def get_appointments(
         self,
@@ -340,9 +333,10 @@ class MediCareClient:
         token: str,
     ) -> dict[str, Any]:
         base = self.config.medicare_appointments_path.rstrip("/")
+        canonical_time = normalize_appointment_time(new_time)
         return await self._request(
             "PATCH",
             f"{base}/{appointment_id}/reschedule",
             token=token,
-            json_body={"date": new_date, "time": new_time},
+            json_body={"date": new_date, "time": canonical_time},
         )

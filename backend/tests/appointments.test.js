@@ -368,4 +368,48 @@ describe('MediCare Pro Appointments & Doctors Service', () => {
       (err) => err.statusCode === 403
     );
   });
+
+  it('normalizes natural and 24-hour times to HH:MM AM/PM for booking and conflict checks', async () => {
+    const { normalizeAppointmentTime } = await import('../src/services/appointments.service.js');
+    assert.equal(normalizeAppointmentTime('3 pm'), '03:00 PM');
+    assert.equal(normalizeAppointmentTime('15:00'), '03:00 PM');
+    assert.equal(normalizeAppointmentTime('10:00 am'), '10:00 AM');
+    assert.equal(normalizeAppointmentTime('morning'), '09:00 AM');
+
+    const pool = createMockPool((sql, params) => {
+      if (sql.includes('FROM doctors')) {
+        return { rows: [{ id: 'doc-1', full_name: 'Dr. Maya Lin', specialty: 'dermatology' }] };
+      }
+      if (sql.includes('FROM appointments') && sql.includes('FOR UPDATE')) {
+        assert.equal(params[3], '03:00 PM');
+        return { rows: [{ id: 'existing-1' }] };
+      }
+      return { rows: [] };
+    });
+
+    await assert.rejects(
+      () => bookAppointment({ patientId: 'pat-1', doctorId: 'doc-1', date: '2026-12-20', time: '15:00' }, pool),
+      (err) => err.statusCode === 409
+    );
+  });
+
+  it('persists cancellation reason in SQL and Prisma cancelAppointment paths', async () => {
+    const sqlPool = createMockPool((sql, params) => {
+      if (sql.includes('SELECT * FROM appointments')) {
+        return { rows: [{ id: 'appt-c1', tenant_id: 't-1', patient_id: 'pat-1', status: 'scheduled' }] };
+      }
+      if (sql.includes("UPDATE appointments SET status = 'cancelled'")) {
+        assert.equal(params[2], 'Schedule conflict');
+        return { rows: [{ id: 'appt-c1', patient_id: 'pat-1', status: 'cancelled', reason: params[2] }] };
+      }
+      return { rows: [] };
+    });
+
+    const cancelled = await cancelAppointment(
+      { tenantId: 't-1', appointmentId: 'appt-c1', reason: 'Schedule conflict', actor: { patientId: 'pat-1', roles: ['patient'] } },
+      sqlPool
+    );
+    assert.equal(cancelled.status, 'cancelled');
+    assert.equal(cancelled.reason, 'Schedule conflict');
+  });
 });

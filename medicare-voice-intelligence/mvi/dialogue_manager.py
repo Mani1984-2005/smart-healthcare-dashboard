@@ -92,6 +92,7 @@ class DialogueManager:
 
     def __init__(self) -> None:
         self.state = ConversationState()
+        self._candidate_doctors: list[dict[str, Any]] = []
 
     def process_turn(
         self, text: str, *, low_confidence: bool = False
@@ -495,6 +496,7 @@ class DialogueManager:
                     date=turn.entities.get("date"),
                 )
                 doctors = avail.get("data") or avail.get("doctors") or []
+                self._candidate_doctors = [d for d in doctors if isinstance(d, dict)]
                 if doctors:
                     names = ", ".join(
                         f"{d.get('name', 'Doctor')} ({d.get('slots', ['available'])[0] if isinstance(d.get('slots'), list) and d.get('slots') else d.get('nextSlot', 'available')})"
@@ -520,6 +522,20 @@ class DialogueManager:
                     missing_slots=turn.missing_slots,
                 )
 
+        if (
+            turn.intent == "book_appointment"
+            and turn.awaiting_confirmation
+            and not turn.action_ready
+            and "doctor_id" not in turn.entities
+        ):
+            _, clarification = await self._resolve_booking_doctor_id(
+                turn.entities,
+                bearer_token=bearer_token,
+                client=client,
+            )
+            if clarification is not None:
+                return clarification
+
         if not turn.action_ready:
             return turn
 
@@ -535,6 +551,71 @@ class DialogueManager:
         except MediCareBackendError as err:
             return self._reply(turn.intent, self._format_backend_error(err), turn.entities)
 
+    async def _resolve_booking_doctor_id(
+        self,
+        entities: dict[str, Any],
+        *,
+        bearer_token: str,
+        client: MediCareClient,
+    ) -> tuple[str | None, DialogueTurnResult | None]:
+        existing_id = entities.get("doctor_id") or self.state.slots.get("doctor_id")
+        if existing_id:
+            return str(existing_id), None
+
+        candidates = list(self._candidate_doctors)
+        if not candidates:
+            try:
+                res = await client.find_doctors(
+                    token=bearer_token,
+                    specialty=entities.get("specialty"),
+                    doctor_name=entities.get("doctor_name"),
+                )
+                candidates = [
+                    d for d in (res.get("data") or res.get("doctors") or []) if isinstance(d, dict)
+                ]
+                self._candidate_doctors = candidates
+            except MediCareNotFoundError:
+                return None, None
+            except MediCareBackendError:
+                return None, None
+
+        if not candidates:
+            return None, None
+
+        requested_name = str(entities.get("doctor_name") or "").strip().lower().removeprefix("dr.").strip()
+        if requested_name:
+            matches = [
+                d
+                for d in candidates
+                if requested_name in str(d.get("name") or "").lower()
+            ]
+        else:
+            matches = candidates
+
+        if len(matches) > 1:
+            self.state.awaiting_confirmation = False
+            self.state.state = DialogueState.WAITING_FOR_SPECIALTY
+            self.state.slots.pop("doctor_name", None)
+            self.state.slots.pop("doctor_id", None)
+            names = ", ".join(str(d.get("name", "Doctor")) for d in matches[:5])
+            return None, self._reply(
+                "book_appointment",
+                f"Multiple doctors match your request: {names}. Which doctor would you like to book with?",
+                dict(self.state.slots),
+                missing_slots=["specialty_or_doctor"],
+            )
+
+        if len(matches) == 1 and matches[0].get("id"):
+            doc_id = str(matches[0]["id"])
+            self.state.slots["doctor_id"] = doc_id
+            entities["doctor_id"] = doc_id
+            if matches[0].get("name") and "doctor_name" not in self.state.slots:
+                self.state.slots["doctor_name"] = str(matches[0]["name"])
+                entities["doctor_name"] = str(matches[0]["name"])
+            return doc_id, None
+
+        return None, None
+
     async def _execute_backend_action(
         self,
         *,
@@ -545,8 +626,16 @@ class DialogueManager:
         client: MediCareClient,
     ) -> DialogueTurnResult:
         if intent == "book_appointment":
+            doctor_id, clarification = await self._resolve_booking_doctor_id(
+                entities,
+                bearer_token=bearer_token,
+                client=client,
+            )
+            if clarification is not None:
+                return clarification
             res = await client.book_appointment(
                 patient_id=authorized_patient_id,
+                doctor_id=doctor_id,
                 doctor_name=entities.get("doctor_name"),
                 specialty=entities.get("specialty"),
                 date=str(entities["date"]),
@@ -629,7 +718,11 @@ class DialogueManager:
                     "An appointment ID is required to cancel via MediCare Pro.",
                     entities,
                 )
-            await client.cancel_appointment(appointment_id=appt_id, token=bearer_token)
+            await client.cancel_appointment(
+                appointment_id=appt_id,
+                token=bearer_token,
+                reason=entities.get("reason"),
+            )
             return self._reply(
                 intent,
                 f"Appointment {appt_id} has been successfully cancelled.",
