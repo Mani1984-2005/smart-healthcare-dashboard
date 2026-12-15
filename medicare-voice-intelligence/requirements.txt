@@ -1,0 +1,38 @@
+# MediCare Voice Intelligence (MVI) — Verified Runtime & Integration Dependencies
+# Python 3.11 (Windows)
+
+# Speech-to-Text & Audio Processing
+faster-whisper==1.2.1
+ctranslate2==4.9.2
+onnxruntime==1.32.0
+sounddevice==0.5.6
+numpy==2.4.6
+scipy==1.17.1
+av==18.1.1
+
+# NVIDIA CUDA 12 Runtime Libraries (used by CTranslate2 / Faster-Whisper on GPU)
+nvidia-cublas-cu12==12.9.2.10
+nvidia-cuda-nvrtc-cu12==12.9.86
+nvidia-cuda-runtime-cu12==12.9.79
+
+# FastAPI & Integration Stack (installed in .venv; service modules pending)
+fastapi==0.165.2
+uvicorn==0.55.0
+pydantic==2.14.4
+httpx==0.29.0
+anyio==4.16.0
+
+# NLU Intent Classifier & Model Serialization
+scikit-learn==1.9.1
+joblib==1.6.0
+
+# Authentication & Security (RS256/JWKS + HS256 JWT)
+PyJWT==2.15.1
+cryptography==51.0.1
+
+# Testing
+pytest==9.2.0
+
+# Offline Text-to-Speech
+# Uses native Windows System.Speech (SAPI5) via PowerShell subprocess;
+# zero external or paid TTS packages required.

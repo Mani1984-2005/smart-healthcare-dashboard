@@ -1,0 +1,543 @@
+"""FastAPI service exposing authenticated MVI endpoints backed by MediCare Pro."""
+
+from __future__ import annotations
+
+import base64
+from collections import deque
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+import io
+import threading
+import time
+from typing import Any, Callable
+import uuid
+
+import anyio
+import numpy as np
+from fastapi import Depends, FastAPI, Header, HTTPException, Response, status
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field, field_validator
+from scipy.io import wavfile
+
+from mvi import __version__
+from mvi.config import MVIConfig, load_config
+from mvi.dialogue_manager import DialogueManager
+from mvi.medicare_client import MediCareBackendError, MediCareClient
+from mvi.security import (
+    AuthenticationError,
+    AuthorizationError,
+    AuthPrincipal,
+    JWKSVerifier,
+    authenticate_bearer_header,
+    authorize_patient_access,
+    authorize_tenant_access,
+    get_phi_safe_logger,
+)
+from mvi.stt import STTService
+from mvi.tts import TTSError, synthesize_wav_bytes
+
+
+logger = get_phi_safe_logger(__name__)
+
+MAX_AUDIO_BASE64_BYTES = 10 * 1024 * 1024  # 10 MB DoS guard
+
+
+class HealthResponse(BaseModel):
+    status: str
+    service: str
+    version: str
+
+
+class ReadinessResponse(BaseModel):
+    status: str
+    medicare_backend: str
+    detail: str | None = None
+
+
+class VoiceConverseRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=2000)
+    session_id: str | None = Field(default=None, max_length=100)
+    patient_id: str | None = Field(default=None, max_length=64)
+    tenant_id: str | None = Field(default=None, max_length=64)
+
+
+class VoiceConverseResponse(BaseModel):
+    session_id: str
+    intent: str
+    response: str
+    entities: dict[str, Any]
+    missing_slots: list[str]
+    awaiting_confirmation: bool
+    action_ready: bool
+    should_exit: bool
+
+
+class AudioTranscribeRequest(BaseModel):
+    audio_base64: str = Field(..., min_length=16, max_length=MAX_AUDIO_BASE64_BYTES)
+
+
+class AudioTranscribeResponse(BaseModel):
+    text: str
+    language: str
+    language_probability: float
+    confidence: float
+    duration: float
+    device_used: str
+
+
+class SessionDeleteResponse(BaseModel):
+    deleted: bool
+    session_id: str
+
+
+class SpeakRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=1000)
+    rate: int | None = Field(default=None, ge=-10, le=10)
+    volume: int | None = Field(default=None, ge=0, le=100)
+    voice: str | None = Field(default=None, max_length=120)
+
+    @field_validator("text")
+    @classmethod
+    def _reject_blank_text(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Speech text must not be empty or whitespace.")
+        return cleaned
+
+
+@dataclass
+class _SessionEntry:
+    manager: DialogueManager
+    last_active: float
+
+
+class SessionStore:
+    """Thread-safe conversation session store with idle-TTL eviction."""
+
+    def __init__(
+        self,
+        ttl_seconds: float,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._ttl_seconds = ttl_seconds
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._entries: dict[tuple[str, str], _SessionEntry] = {}
+
+    def _evict_expired_locked(self, now: float) -> int:
+        expired_keys = [
+            key
+            for key, entry in self._entries.items()
+            if (now - entry.last_active) >= self._ttl_seconds
+        ]
+        for key in expired_keys:
+            entry = self._entries.pop(key)
+            entry.manager.state.reset_workflow()
+        return len(expired_keys)
+
+    def cleanup_expired(self) -> int:
+        with self._lock:
+            return self._evict_expired_locked(self._clock())
+
+    def get_or_create(self, subject: str, session_id: str) -> DialogueManager:
+        key = (subject, session_id)
+        with self._lock:
+            now = self._clock()
+            self._evict_expired_locked(now)
+            entry = self._entries.get(key)
+            if entry is None:
+                entry = _SessionEntry(manager=DialogueManager(), last_active=now)
+                self._entries[key] = entry
+            else:
+                entry.last_active = now
+            return entry.manager
+
+    def delete(self, subject: str, session_id: str) -> bool:
+        key = (subject, session_id)
+        with self._lock:
+            self._evict_expired_locked(self._clock())
+            entry = self._entries.pop(key, None)
+            if entry is None:
+                return False
+            entry.manager.state.reset_workflow()
+            return True
+
+    def active_count(self) -> int:
+        with self._lock:
+            self._evict_expired_locked(self._clock())
+            return len(self._entries)
+
+    def contains(self, subject: str, session_id: str) -> bool:
+        with self._lock:
+            self._evict_expired_locked(self._clock())
+            return (subject, session_id) in self._entries
+
+
+class _SlidingWindowRateLimiter:
+    """Thread-safe per-subject sliding-window rate limiter with bounded bucket cleanup."""
+
+    def __init__(
+        self,
+        max_requests: int,
+        window_seconds: float = 60.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._max_requests = max_requests
+        self._window_seconds = window_seconds
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._hits: dict[str, deque[float]] = {}
+
+    def _prune_stale_locked(self, cutoff: float) -> None:
+        stale_keys: list[str] = []
+        for subject, bucket in self._hits.items():
+            while bucket and bucket[0] <= cutoff:
+                bucket.popleft()
+            if not bucket:
+                stale_keys.append(subject)
+        for subject in stale_keys:
+            self._hits.pop(subject, None)
+
+    def allow(self, key: str) -> bool:
+        with self._lock:
+            now = self._clock()
+            cutoff = now - self._window_seconds
+            self._prune_stale_locked(cutoff)
+            bucket = self._hits.setdefault(key, deque())
+            if len(bucket) >= self._max_requests:
+                return False
+            bucket.append(now)
+            return True
+
+    def tracked_subjects(self) -> int:
+        with self._lock:
+            self._prune_stale_locked(self._clock() - self._window_seconds)
+            return len(self._hits)
+
+
+def _extract_bearer_token(authorization: str | None) -> str:
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing or malformed Bearer token.",
+        )
+    return authorization.split(" ", 1)[1].strip()
+
+
+def create_app(
+    config: MVIConfig | None = None,
+    *,
+    medicare_client: MediCareClient | None = None,
+    stt_service: STTService | None = None,
+    tts_synthesizer: Callable[..., bytes] | None = None,
+    clock: Callable[[], float] = time.monotonic,
+) -> FastAPI:
+    """Create and configure the MVI FastAPI application."""
+    active_config = config if config is not None else load_config()
+    session_store = SessionStore(
+        ttl_seconds=active_config.session_idle_ttl_seconds,
+        clock=clock,
+    )
+    speak_limiter = _SlidingWindowRateLimiter(
+        max_requests=active_config.speak_rate_limit_per_minute,
+        window_seconds=60.0,
+        clock=clock,
+    )
+    converse_limiter = _SlidingWindowRateLimiter(
+        max_requests=active_config.converse_rate_limit_per_minute,
+        window_seconds=60.0,
+        clock=clock,
+    )
+    transcribe_limiter = _SlidingWindowRateLimiter(
+        max_requests=active_config.transcribe_rate_limit_per_minute,
+        window_seconds=60.0,
+        clock=clock,
+    )
+    active_synthesizer = (
+        tts_synthesizer if tts_synthesizer is not None else synthesize_wav_bytes
+    )
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        app.state.config = active_config
+        app.state.session_store = session_store
+        app.state.sessions = session_store
+        app.state.stt_service = stt_service
+        app.state.jwks_verifier = (
+            JWKSVerifier(
+                active_config.keycloak_jwks_uri,
+                issuer=active_config.jwt_issuer,
+                audience=active_config.jwt_audience,
+            )
+            if active_config.keycloak_jwks_uri
+            else None
+        )
+        owns_client = medicare_client is None
+        app.state.medicare_client = (
+            medicare_client if medicare_client is not None else MediCareClient(active_config)
+        )
+        logger.info("MVI FastAPI service initialized (auth_enabled=%s)", active_config.auth_enabled)
+        try:
+            yield
+        finally:
+            if owns_client and app.state.medicare_client is not None:
+                await app.state.medicare_client.aclose()
+
+    app = FastAPI(
+        title="MediCare Voice Intelligence API",
+        version=__version__,
+        lifespan=lifespan,
+    )
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(active_config.cors_origins),
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type"],
+    )
+
+    def require_principal(
+        authorization: str | None = Header(default=None),
+    ) -> AuthPrincipal:
+        if not active_config.auth_enabled:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Authentication must be enabled for protected voice endpoints.",
+            )
+        try:
+            return authenticate_bearer_header(
+                authorization,
+                active_config,
+                jwks_verifier=getattr(app.state, "jwks_verifier", None),
+            )
+        except AuthenticationError as exc:
+            logger.warning("Authentication rejected: %s", exc)
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail=str(exc),
+            ) from exc
+
+    @app.get("/health", response_model=HealthResponse)
+    async def health() -> HealthResponse:
+        return HealthResponse(
+            status="ok",
+            service="medicare-voice-intelligence",
+            version=__version__,
+        )
+
+    @app.get("/ready", response_model=ReadinessResponse)
+    async def ready() -> ReadinessResponse:
+        client: MediCareClient = app.state.medicare_client
+        try:
+            backend_health = await client.health_check()
+            return ReadinessResponse(
+                status="ready",
+                medicare_backend=str(backend_health.get("status", "ok")),
+                detail=f"db={backend_health.get('database', 'unknown')}",
+            )
+        except MediCareBackendError as exc:
+            logger.warning("Readiness check failed against MediCare Pro: %s", exc)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="MediCare Pro backend is not reachable.",
+            ) from exc
+
+    @app.post("/api/v1/voice/converse", response_model=VoiceConverseResponse)
+    async def converse(
+        payload: VoiceConverseRequest,
+        principal: AuthPrincipal = Depends(require_principal),
+        authorization: str | None = Header(default=None),
+    ) -> VoiceConverseResponse:
+        try:
+            authorize_patient_access(principal, payload.patient_id)
+            authorize_tenant_access(principal, payload.tenant_id)
+        except AuthorizationError as exc:
+            logger.warning(
+                "Authorization denied for subject=%s role=%s",
+                principal.subject,
+                sorted(principal.roles),
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=str(exc),
+            ) from exc
+
+        if not converse_limiter.allow(principal.subject):
+            logger.warning("Converse rate limit exceeded for subject=%s", principal.subject)
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many conversation requests. Please retry shortly.",
+            )
+
+        token = _extract_bearer_token(authorization)
+        session_id = payload.session_id or str(uuid.uuid4())
+        manager = session_store.get_or_create(principal.subject, session_id)
+
+        client: MediCareClient = app.state.medicare_client
+        turn = await manager.process_turn_with_backend(
+            payload.text,
+            principal=principal,
+            bearer_token=token,
+            client=client,
+            requested_patient_id=payload.patient_id,
+        )
+
+        # PHI-safe audit log: intent & status only, never transcript or patient details
+        logger.info(
+            "Voice turn processed subject=%s session=%s intent=%s action_ready=%s",
+            principal.subject,
+            session_id,
+            turn.intent,
+            turn.action_ready,
+        )
+
+        if turn.should_exit:
+            session_store.delete(principal.subject, session_id)
+
+        return VoiceConverseResponse(
+            session_id=session_id,
+            intent=turn.intent,
+            response=turn.response,
+            entities=turn.entities,
+            missing_slots=turn.missing_slots,
+            awaiting_confirmation=turn.awaiting_confirmation,
+            action_ready=turn.action_ready,
+            should_exit=turn.should_exit,
+        )
+
+    @app.post("/api/v1/voice/transcribe", response_model=AudioTranscribeResponse)
+    async def transcribe(
+        payload: AudioTranscribeRequest,
+        principal: AuthPrincipal = Depends(require_principal),
+    ) -> AudioTranscribeResponse:
+        if not transcribe_limiter.allow(principal.subject):
+            logger.warning("Transcribe rate limit exceeded for subject=%s", principal.subject)
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many transcription requests. Please retry shortly.",
+            )
+
+        stt: STTService | None = app.state.stt_service
+        if stt is None:
+            stt = STTService(active_config)
+            app.state.stt_service = stt
+
+        try:
+            raw_bytes = base64.b64decode(payload.audio_base64, validate=True)
+            sample_rate, data = wavfile.read(io.BytesIO(raw_bytes))
+            audio = np.asarray(data, dtype=np.float32)
+            if data.dtype == np.int16:
+                audio = audio / 32768.0
+            if audio.ndim > 1:
+                audio = audio.mean(axis=1)
+            if sample_rate <= 0 or audio.size == 0:
+                raise ValueError("Empty or invalid WAV audio.")
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid WAV payload: {exc}",
+            ) from exc
+
+        result = await anyio.to_thread.run_sync(stt.transcribe, audio)
+        logger.info(
+            "Audio transcribed subject=%s lang=%s dur=%.2fs",
+            principal.subject,
+            result.language,
+            result.duration,
+        )
+        return AudioTranscribeResponse(
+            text=result.text,
+            language=result.language,
+            language_probability=result.language_probability,
+            confidence=result.confidence,
+            duration=result.duration,
+            device_used=result.device_used,
+        )
+
+    @app.post("/api/v1/voice/speak")
+    async def speak(
+        payload: SpeakRequest,
+        principal: AuthPrincipal = Depends(require_principal),
+    ) -> Response:
+        if not active_config.tts_enabled:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Offline speech synthesis is disabled.",
+            )
+        if not speak_limiter.allow(principal.subject):
+            logger.warning("Speak rate limit exceeded for subject=%s", principal.subject)
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many speech synthesis requests. Please retry shortly.",
+            )
+
+        rate = payload.rate if payload.rate is not None else active_config.tts_rate
+        volume = payload.volume if payload.volume is not None else active_config.tts_volume
+        voice = payload.voice if payload.voice is not None else active_config.tts_voice
+
+        try:
+            wav_bytes = await anyio.to_thread.run_sync(
+                lambda: active_synthesizer(
+                    payload.text,
+                    rate=rate,
+                    volume=volume,
+                    voice=voice,
+                )
+            )
+        except TTSError as exc:
+            logger.warning(
+                "Offline speech synthesis failed subject=%s type=%s",
+                principal.subject,
+                type(exc).__name__,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Offline speech synthesis is currently unavailable.",
+            ) from exc
+        except Exception as exc:
+            logger.error(
+                "Unexpected speech synthesis error subject=%s type=%s",
+                principal.subject,
+                type(exc).__name__,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Offline speech synthesis is currently unavailable.",
+            ) from exc
+
+        logger.info(
+            "Speech synthesized subject=%s bytes=%d",
+            principal.subject,
+            len(wav_bytes),
+        )
+        return Response(
+            content=wav_bytes,
+            media_type="audio/wav",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.delete("/api/v1/voice/sessions/{session_id}", response_model=SessionDeleteResponse)
+    async def delete_session(
+        session_id: str,
+        principal: AuthPrincipal = Depends(require_principal),
+    ) -> SessionDeleteResponse:
+        existed = session_store.delete(principal.subject, session_id)
+        return SessionDeleteResponse(deleted=existed, session_id=session_id)
+
+    return app
+
+
+def run_api(config: MVIConfig | None = None) -> None:
+    """Launch the VIKRANT FastAPI service bound explicitly to config.api_host (127.0.0.1 default)."""
+    import uvicorn
+
+    active_config = config if config is not None else load_config()
+    uvicorn.run(
+        create_app(active_config),
+        host=active_config.api_host,
+        port=active_config.api_port,
+    )
+
+
+if __name__ == "__main__":
+    run_api()

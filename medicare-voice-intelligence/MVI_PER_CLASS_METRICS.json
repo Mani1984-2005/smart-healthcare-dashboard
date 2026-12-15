@@ -1,0 +1,310 @@
+{
+  "held_out_template_split": {
+    "split": "data/test.jsonl",
+    "samples": 191,
+    "accuracy": 0.9843,
+    "macro_f1": 0.953,
+    "weighted_f1": 0.9889,
+    "per_class": {
+      "book_appointment": {
+        "precision": 1.0,
+        "recall": 0.9786,
+        "f1": 0.9892,
+        "support": 140
+      },
+      "cancel_appointment": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 4
+      },
+      "capabilities": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 1
+      },
+      "check_appointment": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 4
+      },
+      "exit": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 1
+      },
+      "find_doctor": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 23
+      },
+      "greeting": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 1
+      },
+      "identity": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 1
+      },
+      "medical_advice_restricted": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 1
+      },
+      "patient_queries": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 4
+      },
+      "reschedule_appointment": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 9
+      },
+      "time": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 1
+      },
+      "unknown": {
+        "precision": 0.25,
+        "recall": 1.0,
+        "f1": 0.4,
+        "support": 1
+      }
+    },
+    "errors": [
+      {
+        "text": "I want to consult a primary care",
+        "true": "book_appointment",
+        "pred": "unknown"
+      },
+      {
+        "text": "I want to consult a orthopedics",
+        "true": "book_appointment",
+        "pred": "unknown"
+      },
+      {
+        "text": "I want to consult a pediatrics",
+        "true": "book_appointment",
+        "pred": "unknown"
+      }
+    ]
+  },
+  "independent_manual_eval": {
+    "split": "data/independent_eval.jsonl",
+    "samples": 52,
+    "accuracy": 0.9808,
+    "macro_f1": 0.989,
+    "weighted_f1": 0.9809,
+    "per_class": {
+      "book_appointment": {
+        "precision": 1.0,
+        "recall": 0.875,
+        "f1": 0.9333,
+        "support": 8
+      },
+      "cancel_appointment": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 5
+      },
+      "capabilities": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 2
+      },
+      "check_appointment": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 5
+      },
+      "exit": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 2
+      },
+      "find_doctor": {
+        "precision": 0.8571,
+        "recall": 1.0,
+        "f1": 0.9231,
+        "support": 6
+      },
+      "greeting": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 2
+      },
+      "identity": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 2
+      },
+      "medical_advice_restricted": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 3
+      },
+      "patient_queries": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 6
+      },
+      "reschedule_appointment": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 5
+      },
+      "time": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 1
+      },
+      "unknown": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 5
+      }
+    },
+    "errors": [
+      {
+        "text": "Need to see a skin specialist this Friday afternoon",
+        "true": "book_appointment",
+        "pred": "find_doctor"
+      }
+    ]
+  },
+  "whisper_multi_wav_eval": [
+    {
+      "file": "sony_mic_current_test.wav",
+      "duration_s": 5.0,
+      "small_en": {
+        "time_s": 0.77,
+        "lang": "en",
+        "prob": 1.0,
+        "conf": 0.5379,
+        "text": "Hello everyone, I am AmericanTuck. Today I am testing my voice assistant."
+      },
+      "small_multilingual": {
+        "time_s": 0.386,
+        "lang": "en",
+        "prob": 0.9121,
+        "conf": 0.6025,
+        "text": "Hello everyone, I am Ali Kanta. Today I am testing my voice assistant."
+      }
+    },
+    {
+      "file": "sony_device14_test.wav",
+      "duration_s": 5.0,
+      "small_en": {
+        "time_s": 0.35,
+        "lang": "en",
+        "prob": 1.0,
+        "conf": 0.4734,
+        "text": "Hello, this is Manikanta. I'm testing my microphone for a medic and was intelligence"
+      },
+      "small_multilingual": {
+        "time_s": 7.866,
+        "lang": "ml",
+        "prob": 0.7334,
+        "conf": 0.0179,
+        "text": "ՋՅ bought you AC jack earth bonney body rhythm"
+      }
+    },
+    {
+      "file": "sony_mic_diagnostic.wav",
+      "duration_s": 10.0,
+      "small_en": {
+        "time_s": 0.326,
+        "lang": "en",
+        "prob": 1.0,
+        "conf": 0.5538,
+        "text": "this is my microphone testing thank you welcome you"
+      },
+      "small_multilingual": {
+        "time_s": 0.311,
+        "lang": "en",
+        "prob": 0.8672,
+        "conf": 0.5037,
+        "text": "this is my microphone testing thank you welcome you"
+      }
+    },
+    {
+      "file": "english_accuracy_test.wav",
+      "duration_s": 20.0,
+      "small_en": {
+        "time_s": 0.452,
+        "lang": "en",
+        "prob": 1.0,
+        "conf": 0.3849,
+        "text": "I am developing a local voice intervention system. My goal is to develop an assistant that can read and understand English. I should recognize speech and understand user request."
+      },
+      "small_multilingual": {
+        "time_s": 0.885,
+        "lang": "en",
+        "prob": 0.6196,
+        "conf": 0.5395,
+        "text": "I am developing a local voice intervention system. My goal is to develop an assistant that can read, understand and understand the English Kannada Hindi. I should recognize speech, understand, use a request and"
+      }
+    },
+    {
+      "file": "english_accuracy_test_45s.wav",
+      "duration_s": 45.0,
+      "small_en": {
+        "time_s": 1.549,
+        "lang": "en",
+        "prob": 1.0,
+        "conf": 0.4716,
+        "text": "Hello my name is Manak. I am studying in Computer Science and Engineering in Bapuji Institute of Technology and Engineering in Dacamud, Dharavad. I am developing a local voice intelligence system called Medicare Voice Intelligence. My goal is to build authorized voice assistants that can understand English, Kannada, Hindi. It should recognize human speech, understand user requests, identify the current intent and respond naturally. I want the system to work locally on my computer without departing on the peer cloud APIs. In the future, I will plan to integrate this voice system into Medicare."
+      },
+      "small_multilingual": {
+        "time_s": 1.587,
+        "lang": "en",
+        "prob": 0.7534,
+        "conf": 0.5227,
+        "text": "Hello, my name is Manikar, I am studying in computer science and engineering, Bapuji Institute of Technology and Engineering, in Dekanal, Dharavad. I am developing a local voice intelligence system called Medicare Voice Intelligence. My goal is to build advanced voice assistants that can understand English, Kannada, Hindi. to recognize human speech, understand user requests, identify the current intent and respond naturally. I want the system to work locally on my computer with a deep bonding on the pair cloud APIs. In the future, I will plan to integrate this voice assistant into Medicare."
+      }
+    },
+    {
+      "file": "voice_test.wav",
+      "duration_s": 60.0,
+      "small_en": {
+        "time_s": 1.48,
+        "lang": "en",
+        "prob": 1.0,
+        "conf": 0.5366,
+        "text": "Hello, my name is Manikanta. I am studying computer science and engineering at Papu Science Institute of Engineering and Technology in Dhawan Gadek, Karnataka. I am developing a local voice intelligence system called Medicare Voice Intelligence. My project uses Python, machine learning, artificial intelligence, speech recognition, and natural language processing. My goal is to develop a system that understands human speech, recognize user intentions, processes common and generates natural voice response. I also want to support English, Kannada and Hindi while keeping speech processing local on my computer."
+      },
+      "small_multilingual": {
+        "time_s": 1.61,
+        "lang": "en",
+        "prob": 0.8481,
+        "conf": 0.6171,
+        "text": "Hello, my name is Manikunta. I am studying computer science and engineering at Papu's Institute of Engineering and Technology in Dhawan Kere, Karnataka. I am developing a local voice intelligence system called Medicare Voice Intelligence. My project uses Python, machine learning, artificial intelligence, speech recognition and natural language processing. My goal is to develop a system that understands human speech, recognize user intentions, processes come on and generates natural voice response. I also want to support English, Canada and Hindi while keeping speech processing local on my computer."
+      }
+    }
+  ]
+}

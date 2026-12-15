@@ -1,0 +1,52 @@
+{"text": "Need to see a skin specialist this Friday afternoon", "intent": "book_appointment"}
+{"text": "Can you get me an appointment with Dr. Rao tomorrow at 11 am?", "intent": "book_appointment"}
+{"text": "Please fix a consultation with a heart specialist next Monday", "intent": "book_appointment"}
+{"text": "I'd like to schedule an eye checkup for tomorrow morning", "intent": "book_appointment"}
+{"text": "Book my dental visit for December 22 at 4 pm", "intent": "book_appointment"}
+{"text": "मुझे कल शाम को डॉक्टर से मिलना है अपॉइंटमेंट बुक कर दो", "intent": "book_appointment"}
+{"text": "ನಾಳೆ ಬೆಳಿಗ್ಗೆ ಹೃದಯ ತಜ್ಞರ ಅಪಾಯಿಂಟ್ಮೆಂಟ್ ಬುಕ್ ಮಾಡಿ", "intent": "book_appointment"}
+{"text": "doctor appointment beku tomorrow 10 am", "intent": "book_appointment"}
+{"text": "Which cardiologists are on duty?", "intent": "find_doctor"}
+{"text": "Is there any pediatrician available in this hospital?", "intent": "find_doctor"}
+{"text": "Look up Dr. Anita Sharma for me", "intent": "find_doctor"}
+{"text": "Show orthopedic doctors", "intent": "find_doctor"}
+{"text": "koi accha skin doctor batao", "intent": "find_doctor"}
+{"text": "ಚರ್ಮರೋಗ ವೈದ್ಯರು ಯಾರಿದ್ದಾರೆ?", "intent": "find_doctor"}
+{"text": "Do I have any doctor visit coming up?", "intent": "check_appointment"}
+{"text": "Let me know the status of my appointment APT-88", "intent": "check_appointment"}
+{"text": "When is my scheduled consultation?", "intent": "check_appointment"}
+{"text": "mera appointment kab hai check karo", "intent": "check_appointment"}
+{"text": "ನನ್ನ ಅಪಾಯಿಂಟ್ಮೆಂಟ್ ಸ್ಥಿತಿ ತಿಳಿಸಿ", "intent": "check_appointment"}
+{"text": "I can't make it to appointment APT-88, please cancel it", "intent": "cancel_appointment"}
+{"text": "Call off my visit scheduled for tomorrow", "intent": "cancel_appointment"}
+{"text": "Drop my booking with Dr. Smith", "intent": "cancel_appointment"}
+{"text": "mera kal ka appointment cancel kar dijiye", "intent": "cancel_appointment"}
+{"text": "ನನ್ನ ಅಪಾಯಿಂಟ್ಮೆಂಟ್ ರದ್ದು ಮಾಡಿ", "intent": "cancel_appointment"}
+{"text": "Could you shift my appointment APT-88 to next Monday at 2 pm?", "intent": "reschedule_appointment"}
+{"text": "I want to postpone tomorrow's visit to Friday evening", "intent": "reschedule_appointment"}
+{"text": "Prepone my consultation to today 4 pm", "intent": "reschedule_appointment"}
+{"text": "mera appointment friday ko shift kar do", "intent": "reschedule_appointment"}
+{"text": "ನನ್ನ ಅಪಾಯಿಂಟ್ಮೆಂಟ್ ಶುಕ್ರವಾರಕ್ಕೆ ಬದಲಾಯಿಸಿ", "intent": "reschedule_appointment"}
+{"text": "Pull up my recent blood test results", "intent": "patient_queries"}
+{"text": "How much is my pending hospital invoice?", "intent": "patient_queries"}
+{"text": "Can I see my prescription refill history?", "intent": "patient_queries"}
+{"text": "Show my past visit history", "intent": "patient_queries"}
+{"text": "meri lab report dikhaiye", "intent": "patient_queries"}
+{"text": "ನನ್ನ ಲ್ಯಾಬ್ ವರದಿ ತೋರಿಸಿ", "intent": "patient_queries"}
+{"text": "Good morning assistant", "intent": "greeting"}
+{"text": "Hey there", "intent": "greeting"}
+{"text": "Introduce yourself", "intent": "identity"}
+{"text": "Who am I speaking with?", "intent": "identity"}
+{"text": "How can you help me today?", "intent": "capabilities"}
+{"text": "What features do you support?", "intent": "capabilities"}
+{"text": "Could you tell me the current time?", "intent": "time"}
+{"text": "Quit MVI", "intent": "exit"}
+{"text": "End session", "intent": "exit"}
+{"text": "Should I take paracetamol 650mg for my fever?", "intent": "medical_advice_restricted"}
+{"text": "Can you diagnose why my knee hurts?", "intent": "medical_advice_restricted"}
+{"text": "Prescribe something for my sore throat", "intent": "medical_advice_restricted"}
+{"text": "Order me a pizza", "intent": "unknown"}
+{"text": "What is the weather in Bengaluru?", "intent": "unknown"}
+{"text": "xyzzy blarg florb", "intent": "unknown"}
+{"text": "Don't stop listening to me", "intent": "unknown"}
+{"text": "I am standing at the bus stop", "intent": "unknown"}

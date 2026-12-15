@@ -1,0 +1,51 @@
+{
+  "model_type": "FeatureUnion(word_1_2_tfidf, char_wb_3_5_tfidf) + LogisticRegression(class_weight=balanced)",
+  "best_C": 0.5,
+  "val_macro_f1": 0.7451,
+  "tuning_results": [
+    {
+      "C": 0.5,
+      "val_accuracy": 0.9734,
+      "val_macro_f1": 0.7451
+    },
+    {
+      "C": 1.0,
+      "val_accuracy": 0.9734,
+      "val_macro_f1": 0.7451
+    },
+    {
+      "C": 2.0,
+      "val_accuracy": 0.9734,
+      "val_macro_f1": 0.7451
+    },
+    {
+      "C": 5.0,
+      "val_accuracy": 0.9734,
+      "val_macro_f1": 0.7451
+    },
+    {
+      "C": 10.0,
+      "val_accuracy": 0.9734,
+      "val_macro_f1": 0.7451
+    }
+  ],
+  "train_samples": 889,
+  "val_samples": 188,
+  "classes": [
+    "book_appointment",
+    "cancel_appointment",
+    "capabilities",
+    "check_appointment",
+    "exit",
+    "find_doctor",
+    "greeting",
+    "identity",
+    "medical_advice_restricted",
+    "patient_queries",
+    "reschedule_appointment",
+    "time",
+    "unknown"
+  ],
+  "train_duration_seconds": 1.285,
+  "artifact_size_bytes": 457156
+}

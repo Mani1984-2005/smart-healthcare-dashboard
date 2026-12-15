@@ -1,0 +1,191 @@
+{"text": "Book an appointment with a ent doctor tomorrow at 10:30 am", "intent": "book_appointment", "language": "en", "entities": {"specialty": "ent", "date": "tomorrow", "time": "10:30 am"}}
+{"text": "Book an appointment with a child doctor next Friday at 9 am", "intent": "book_appointment", "language": "en", "entities": {"specialty": "pediatrics", "date": "next Friday", "time": "9 am"}}
+{"text": "aaj shaam ko general physician ka appointment fix karo", "intent": "book_appointment", "language": "hi-Latn", "entities": {"specialty": "general_medicine", "date": "today", "time": "evening"}}
+{"text": "Kindly schedule my OPD visit for pediatrics on tomorrow 2 pm", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "pediatrics", "date": "tomorrow", "time": "2 pm"}}
+{"text": "Book an appointment with a skin doctor Monday at 2 pm", "intent": "book_appointment", "language": "en", "entities": {"specialty": "dermatology", "date": "Monday", "time": "2 pm"}}
+{"text": "Kindly schedule my OPD visit for neurology on today 9 am", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "neurology", "date": "today", "time": "9 am"}}
+{"text": "Book an appointment with a eye doctor tomorrow at 10:30 am", "intent": "book_appointment", "language": "en", "entities": {"specialty": "ophthalmology", "date": "tomorrow", "time": "10:30 am"}}
+{"text": "Kindly schedule my OPD visit for joint specialist on Monday 10:30 am", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "orthopedics", "date": "Monday", "time": "10:30 am"}}
+{"text": "Kindly schedule my OPD visit for nerve specialist on Monday 2 pm", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "neurology", "date": "Monday", "time": "2 pm"}}
+{"text": "Kindly schedule my OPD visit for eye doctor on next Friday 10:30 am", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "ophthalmology", "date": "next Friday", "time": "10:30 am"}}
+{"text": "Kindly schedule my OPD visit for pediatrician on tomorrow 10:30 am", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "pediatrics", "date": "tomorrow", "time": "10:30 am"}}
+{"text": "Book an appointment with a orthopedist tomorrow at 2 pm", "intent": "book_appointment", "language": "en", "entities": {"specialty": "orthopedics", "date": "tomorrow", "time": "2 pm"}}
+{"text": "Kindly schedule my OPD visit for ent specialist on tomorrow 9 am", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "ent", "date": "tomorrow", "time": "9 am"}}
+{"text": "Book an appointment with a general medicine tomorrow at 10:30 am", "intent": "book_appointment", "language": "en", "entities": {"specialty": "general_medicine", "date": "tomorrow", "time": "10:30 am"}}
+{"text": "Book an appointment with a pediatrician tomorrow at 10:30 am", "intent": "book_appointment", "language": "en", "entities": {"specialty": "pediatrics", "date": "tomorrow", "time": "10:30 am"}}
+{"text": "Kindly schedule my OPD visit for cardiology on Monday 10:30 am", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "cardiology", "date": "Monday", "time": "10:30 am"}}
+{"text": "Book an appointment with a pediatrics Monday at 10:30 am", "intent": "book_appointment", "language": "en", "entities": {"specialty": "pediatrics", "date": "Monday", "time": "10:30 am"}}
+{"text": "Book an appointment with a joint specialist next Friday at 10:30 am", "intent": "book_appointment", "language": "en", "entities": {"specialty": "orthopedics", "date": "next Friday", "time": "10:30 am"}}
+{"text": "Kindly schedule my OPD visit for orthopedist on tomorrow 2 pm", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "orthopedics", "date": "tomorrow", "time": "2 pm"}}
+{"text": "Book an appointment with Dr. Kavita Nair for tomorrow", "intent": "book_appointment", "language": "en", "entities": {"doctor_name": "Dr. Kavita Nair", "date": "tomorrow"}}
+{"text": "Book an appointment with a child doctor today at 9 am", "intent": "book_appointment", "language": "en", "entities": {"specialty": "pediatrics", "date": "today", "time": "9 am"}}
+{"text": "Kindly schedule my OPD visit for cardiology on today 2 pm", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "cardiology", "date": "today", "time": "2 pm"}}
+{"text": "Book an appointment with a ear nose throat doctor Monday at 10:30 am", "intent": "book_appointment", "language": "en", "entities": {"specialty": "ent", "date": "Monday", "time": "10:30 am"}}
+{"text": "Book an appointment with a ear nose throat doctor tomorrow at 9 am", "intent": "book_appointment", "language": "en", "entities": {"specialty": "ent", "date": "tomorrow", "time": "9 am"}}
+{"text": "Book an appointment with a orthopedist next Friday at 10:30 am", "intent": "book_appointment", "language": "en", "entities": {"specialty": "orthopedics", "date": "next Friday", "time": "10:30 am"}}
+{"text": "Can you fix an appointment with ophthalmology please", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "ophthalmology"}}
+{"text": "Book an appointment with a pediatrician Monday at 2 pm", "intent": "book_appointment", "language": "en", "entities": {"specialty": "pediatrics", "date": "Monday", "time": "2 pm"}}
+{"text": "I want to consult a primary care", "intent": "book_appointment", "language": "en", "entities": {"specialty": "general_medicine"}}
+{"text": "Book an appointment with a eye specialist today at 10:30 am", "intent": "book_appointment", "language": "en", "entities": {"specialty": "ophthalmology", "date": "today", "time": "10:30 am"}}
+{"text": "Kindly schedule my OPD visit for eye doctor on today 2 pm", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "ophthalmology", "date": "today", "time": "2 pm"}}
+{"text": "Book an appointment with a pediatrics Monday at 2 pm", "intent": "book_appointment", "language": "en", "entities": {"specialty": "pediatrics", "date": "Monday", "time": "2 pm"}}
+{"text": "I want to consult a orthopedics", "intent": "book_appointment", "language": "en", "entities": {"specialty": "orthopedics"}}
+{"text": "Kindly schedule my OPD visit for neurology on today 2 pm", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "neurology", "date": "today", "time": "2 pm"}}
+{"text": "Kindly schedule my OPD visit for dermatology on tomorrow 2 pm", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "dermatology", "date": "tomorrow", "time": "2 pm"}}
+{"text": "ನಾಳೆ ಬೆಳಿಗ್ಗೆ ವೈದ್ಯರ ಅಪಾಯಿಂಟ್ಮೆಂಟ್ ಬುಕ್ ಮಾಡಿ", "intent": "book_appointment", "language": "kn", "entities": {"date": "tomorrow", "time": "morning"}}
+{"text": "Book an appointment with a ent specialist next Friday at 9 am", "intent": "book_appointment", "language": "en", "entities": {"specialty": "ent", "date": "next Friday", "time": "9 am"}}
+{"text": "Book an appointment with a primary care today at 9 am", "intent": "book_appointment", "language": "en", "entities": {"specialty": "general_medicine", "date": "today", "time": "9 am"}}
+{"text": "Kindly schedule my OPD visit for dermatology on next Friday 9 am", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "dermatology", "date": "next Friday", "time": "9 am"}}
+{"text": "Kindly schedule my OPD visit for dental doctor on Monday 9 am", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "dentistry", "date": "Monday", "time": "9 am"}}
+{"text": "Can you fix an appointment with family doctor please", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "general_medicine"}}
+{"text": "Kindly schedule my OPD visit for cardiology on next Friday 10:30 am", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "cardiology", "date": "next Friday", "time": "10:30 am"}}
+{"text": "Kindly schedule my OPD visit for eye doctor on Monday 9 am", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "ophthalmology", "date": "Monday", "time": "9 am"}}
+{"text": "Kindly schedule my OPD visit for ophthalmology on next Friday 2 pm", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "ophthalmology", "date": "next Friday", "time": "2 pm"}}
+{"text": "Book an appointment with Dr. Patel for tomorrow", "intent": "book_appointment", "language": "en", "entities": {"doctor_name": "Dr. Patel", "date": "tomorrow"}}
+{"text": "Kindly schedule my OPD visit for pediatrics on Monday 9 am", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "pediatrics", "date": "Monday", "time": "9 am"}}
+{"text": "Book an appointment with a ophthalmology tomorrow at 2 pm", "intent": "book_appointment", "language": "en", "entities": {"specialty": "ophthalmology", "date": "tomorrow", "time": "2 pm"}}
+{"text": "Book an appointment with a pediatrician tomorrow at 9 am", "intent": "book_appointment", "language": "en", "entities": {"specialty": "pediatrics", "date": "tomorrow", "time": "9 am"}}
+{"text": "Can you fix an appointment with bone doctor please", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "orthopedics"}}
+{"text": "Kindly schedule my OPD visit for orthopedics on Monday 10:30 am", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "orthopedics", "date": "Monday", "time": "10:30 am"}}
+{"text": "Book an appointment with a dermatology tomorrow at 2 pm", "intent": "book_appointment", "language": "en", "entities": {"specialty": "dermatology", "date": "tomorrow", "time": "2 pm"}}
+{"text": "Kindly schedule my OPD visit for orthopedics on tomorrow 10:30 am", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "orthopedics", "date": "tomorrow", "time": "10:30 am"}}
+{"text": "Book an appointment with a eye doctor today at 9 am", "intent": "book_appointment", "language": "en", "entities": {"specialty": "ophthalmology", "date": "today", "time": "9 am"}}
+{"text": "Book an appointment with a brain doctor next Friday at 2 pm", "intent": "book_appointment", "language": "en", "entities": {"specialty": "neurology", "date": "next Friday", "time": "2 pm"}}
+{"text": "Book an appointment with Dr. Maya Lin for Monday", "intent": "book_appointment", "language": "en", "entities": {"doctor_name": "Dr. Maya Lin", "date": "Monday"}}
+{"text": "Kindly schedule my OPD visit for dentistry on next Friday 2 pm", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "dentistry", "date": "next Friday", "time": "2 pm"}}
+{"text": "Can you fix an appointment with heart specialist please", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "cardiology"}}
+{"text": "Book an appointment with Dr. Smith for Monday", "intent": "book_appointment", "language": "en", "entities": {"doctor_name": "Dr. Smith", "date": "Monday"}}
+{"text": "Kindly schedule my OPD visit for heart specialist on today 10:30 am", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "cardiology", "date": "today", "time": "10:30 am"}}
+{"text": "Book an appointment with a kids specialist tomorrow at 2 pm", "intent": "book_appointment", "language": "en", "entities": {"specialty": "pediatrics", "date": "tomorrow", "time": "2 pm"}}
+{"text": "Kindly schedule my OPD visit for ear nose throat doctor on tomorrow 2 pm", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "ent", "date": "tomorrow", "time": "2 pm"}}
+{"text": "Can you fix an appointment with pediatrician please", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "pediatrics"}}
+{"text": "Kindly schedule my OPD visit for ophthalmology on today 9 am", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "ophthalmology", "date": "today", "time": "9 am"}}
+{"text": "Book an appointment with a heart doctor next Friday at 10:30 am", "intent": "book_appointment", "language": "en", "entities": {"specialty": "cardiology", "date": "next Friday", "time": "10:30 am"}}
+{"text": "Kindly schedule my OPD visit for cardiology on next Friday 9 am", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "cardiology", "date": "next Friday", "time": "9 am"}}
+{"text": "Kindly schedule my OPD visit for eye specialist on next Friday 9 am", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "ophthalmology", "date": "next Friday", "time": "9 am"}}
+{"text": "Book an appointment with a skin specialist Monday at 10:30 am", "intent": "book_appointment", "language": "en", "entities": {"specialty": "dermatology", "date": "Monday", "time": "10:30 am"}}
+{"text": "Kindly schedule my OPD visit for general medicine on next Friday 9 am", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "general_medicine", "date": "next Friday", "time": "9 am"}}
+{"text": "Book an appointment with a orthopedics tomorrow at 9 am", "intent": "book_appointment", "language": "en", "entities": {"specialty": "orthopedics", "date": "tomorrow", "time": "9 am"}}
+{"text": "Kindly schedule my OPD visit for ophthalmologist on tomorrow 10:30 am", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "ophthalmology", "date": "tomorrow", "time": "10:30 am"}}
+{"text": "Kindly schedule my OPD visit for ophthalmologist on next Friday 9 am", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "ophthalmology", "date": "next Friday", "time": "9 am"}}
+{"text": "Kindly schedule my OPD visit for dental doctor on Monday 2 pm", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "dentistry", "date": "Monday", "time": "2 pm"}}
+{"text": "Book an appointment with a kids specialist Monday at 10:30 am", "intent": "book_appointment", "language": "en", "entities": {"specialty": "pediatrics", "date": "Monday", "time": "10:30 am"}}
+{"text": "Kindly schedule my OPD visit for primary care on next Friday 9 am", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "general_medicine", "date": "next Friday", "time": "9 am"}}
+{"text": "Book an appointment with a heart specialist today at 10:30 am", "intent": "book_appointment", "language": "en", "entities": {"specialty": "cardiology", "date": "today", "time": "10:30 am"}}
+{"text": "Kindly schedule my OPD visit for orthopedics on next Friday 2 pm", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "orthopedics", "date": "next Friday", "time": "2 pm"}}
+{"text": "Kindly schedule my OPD visit for dermatologist on next Friday 2 pm", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "dermatology", "date": "next Friday", "time": "2 pm"}}
+{"text": "Kindly schedule my OPD visit for primary care on today 10:30 am", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "general_medicine", "date": "today", "time": "10:30 am"}}
+{"text": "Book an appointment with a neurology today at 10:30 am", "intent": "book_appointment", "language": "en", "entities": {"specialty": "neurology", "date": "today", "time": "10:30 am"}}
+{"text": "Kindly schedule my OPD visit for ent specialist on next Friday 9 am", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "ent", "date": "next Friday", "time": "9 am"}}
+{"text": "Book an appointment with a heart doctor next Friday at 9 am", "intent": "book_appointment", "language": "en", "entities": {"specialty": "cardiology", "date": "next Friday", "time": "9 am"}}
+{"text": "Book an appointment with a dentist next Friday at 10:30 am", "intent": "book_appointment", "language": "en", "entities": {"specialty": "dentistry", "date": "next Friday", "time": "10:30 am"}}
+{"text": "Book an appointment with a pediatrics tomorrow at 2 pm", "intent": "book_appointment", "language": "en", "entities": {"specialty": "pediatrics", "date": "tomorrow", "time": "2 pm"}}
+{"text": "Book an appointment with a family doctor next Friday at 10:30 am", "intent": "book_appointment", "language": "en", "entities": {"specialty": "general_medicine", "date": "next Friday", "time": "10:30 am"}}
+{"text": "Book an appointment with a bone doctor Monday at 10:30 am", "intent": "book_appointment", "language": "en", "entities": {"specialty": "orthopedics", "date": "Monday", "time": "10:30 am"}}
+{"text": "Kindly schedule my OPD visit for dentistry on tomorrow 10:30 am", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "dentistry", "date": "tomorrow", "time": "10:30 am"}}
+{"text": "Kindly schedule my OPD visit for orthopedics on today 10:30 am", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "orthopedics", "date": "today", "time": "10:30 am"}}
+{"text": "Kindly schedule my OPD visit for heart specialist on next Friday 10:30 am", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "cardiology", "date": "next Friday", "time": "10:30 am"}}
+{"text": "Can you fix an appointment with orthopedics please", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "orthopedics"}}
+{"text": "Book an appointment with a heart specialist Monday at 2 pm", "intent": "book_appointment", "language": "en", "entities": {"specialty": "cardiology", "date": "Monday", "time": "2 pm"}}
+{"text": "kal subah dermatologist ke saath appointment book karo", "intent": "book_appointment", "language": "hi-Latn", "entities": {"specialty": "dermatology", "date": "tomorrow", "time": "morning"}}
+{"text": "Book an appointment with a bone doctor tomorrow at 9 am", "intent": "book_appointment", "language": "en", "entities": {"specialty": "orthopedics", "date": "tomorrow", "time": "9 am"}}
+{"text": "Kindly schedule my OPD visit for ear nose throat doctor on today 9 am", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "ent", "date": "today", "time": "9 am"}}
+{"text": "Book an appointment with a pediatrician Monday at 9 am", "intent": "book_appointment", "language": "en", "entities": {"specialty": "pediatrics", "date": "Monday", "time": "9 am"}}
+{"text": "Kindly schedule my OPD visit for dermatology on today 10:30 am", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "dermatology", "date": "today", "time": "10:30 am"}}
+{"text": "Book an appointment with Dr. Anita Sharma for tomorrow", "intent": "book_appointment", "language": "en", "entities": {"doctor_name": "Dr. Anita Sharma", "date": "tomorrow"}}
+{"text": "Book an appointment with a bone doctor tomorrow at 2 pm", "intent": "book_appointment", "language": "en", "entities": {"specialty": "orthopedics", "date": "tomorrow", "time": "2 pm"}}
+{"text": "Please arrange a consultation with Dr. Kavita Nair tomorrow morning", "intent": "book_appointment", "language": "en-IN", "entities": {"doctor_name": "Dr. Kavita Nair", "date": "tomorrow", "time": "morning"}}
+{"text": "Book an appointment with a eye specialist Monday at 9 am", "intent": "book_appointment", "language": "en", "entities": {"specialty": "ophthalmology", "date": "Monday", "time": "9 am"}}
+{"text": "Kindly schedule my OPD visit for dermatology on tomorrow 9 am", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "dermatology", "date": "tomorrow", "time": "9 am"}}
+{"text": "Kindly schedule my OPD visit for dentist on next Friday 9 am", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "dentistry", "date": "next Friday", "time": "9 am"}}
+{"text": "Kindly schedule my OPD visit for ent doctor on next Friday 2 pm", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "ent", "date": "next Friday", "time": "2 pm"}}
+{"text": "Book an appointment with a cardiologist tomorrow at 9 am", "intent": "book_appointment", "language": "en", "entities": {"specialty": "cardiology", "date": "tomorrow", "time": "9 am"}}
+{"text": "Book an appointment with Dr. Arjun Rao for today", "intent": "book_appointment", "language": "en", "entities": {"doctor_name": "Dr. Arjun Rao", "date": "today"}}
+{"text": "Book an appointment with a dentist next Friday at 2 pm", "intent": "book_appointment", "language": "en", "entities": {"specialty": "dentistry", "date": "next Friday", "time": "2 pm"}}
+{"text": "I want to consult a pediatrics", "intent": "book_appointment", "language": "en", "entities": {"specialty": "pediatrics"}}
+{"text": "Kindly schedule my OPD visit for family doctor on today 2 pm", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "general_medicine", "date": "today", "time": "2 pm"}}
+{"text": "Kindly schedule my OPD visit for brain doctor on Monday 2 pm", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "neurology", "date": "Monday", "time": "2 pm"}}
+{"text": "Kindly schedule my OPD visit for pediatrician on Monday 2 pm", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "pediatrics", "date": "Monday", "time": "2 pm"}}
+{"text": "Kindly schedule my OPD visit for neurologist on Monday 9 am", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "neurology", "date": "Monday", "time": "9 am"}}
+{"text": "मुझे अपॉइंटमेंट बुक करना है", "intent": "book_appointment", "language": "hi", "entities": {}}
+{"text": "Book an appointment with a eye specialist Monday at 2 pm", "intent": "book_appointment", "language": "en", "entities": {"specialty": "ophthalmology", "date": "Monday", "time": "2 pm"}}
+{"text": "Kindly schedule my OPD visit for eye doctor on Monday 10:30 am", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "ophthalmology", "date": "Monday", "time": "10:30 am"}}
+{"text": "Kindly schedule my OPD visit for ent specialist on today 2 pm", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "ent", "date": "today", "time": "2 pm"}}
+{"text": "Kindly schedule my OPD visit for skin specialist on next Friday 10:30 am", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "dermatology", "date": "next Friday", "time": "10:30 am"}}
+{"text": "Book an appointment with a general medicine today at 10:30 am", "intent": "book_appointment", "language": "en", "entities": {"specialty": "general_medicine", "date": "today", "time": "10:30 am"}}
+{"text": "Kindly schedule my OPD visit for heart doctor on today 9 am", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "cardiology", "date": "today", "time": "9 am"}}
+{"text": "Book an appointment with a family doctor next Friday at 9 am", "intent": "book_appointment", "language": "en", "entities": {"specialty": "general_medicine", "date": "next Friday", "time": "9 am"}}
+{"text": "Kindly schedule my OPD visit for nerve specialist on next Friday 2 pm", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "neurology", "date": "next Friday", "time": "2 pm"}}
+{"text": "Book an appointment with a child doctor today at 2 pm", "intent": "book_appointment", "language": "en", "entities": {"specialty": "pediatrics", "date": "today", "time": "2 pm"}}
+{"text": "Kindly schedule my OPD visit for pediatrician on Monday 10:30 am", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "pediatrics", "date": "Monday", "time": "10:30 am"}}
+{"text": "Kindly schedule my OPD visit for heart specialist on Monday 2 pm", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "cardiology", "date": "Monday", "time": "2 pm"}}
+{"text": "Book an appointment with a heart doctor today at 2 pm", "intent": "book_appointment", "language": "en", "entities": {"specialty": "cardiology", "date": "today", "time": "2 pm"}}
+{"text": "Book an appointment with a heart doctor tomorrow at 9 am", "intent": "book_appointment", "language": "en", "entities": {"specialty": "cardiology", "date": "tomorrow", "time": "9 am"}}
+{"text": "Book an appointment with a neurologist Monday at 2 pm", "intent": "book_appointment", "language": "en", "entities": {"specialty": "neurology", "date": "Monday", "time": "2 pm"}}
+{"text": "Book an appointment with a family doctor tomorrow at 9 am", "intent": "book_appointment", "language": "en", "entities": {"specialty": "general_medicine", "date": "tomorrow", "time": "9 am"}}
+{"text": "Kindly schedule my OPD visit for heart specialist on tomorrow 2 pm", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "cardiology", "date": "tomorrow", "time": "2 pm"}}
+{"text": "Book an appointment with a primary care Monday at 9 am", "intent": "book_appointment", "language": "en", "entities": {"specialty": "general_medicine", "date": "Monday", "time": "9 am"}}
+{"text": "Please arrange a consultation with Dr. Smith Monday morning", "intent": "book_appointment", "language": "en-IN", "entities": {"doctor_name": "Dr. Smith", "date": "Monday", "time": "morning"}}
+{"text": "Book an appointment with a ent doctor today at 2 pm", "intent": "book_appointment", "language": "en", "entities": {"specialty": "ent", "date": "today", "time": "2 pm"}}
+{"text": "Book an appointment with a ophthalmology Monday at 2 pm", "intent": "book_appointment", "language": "en", "entities": {"specialty": "ophthalmology", "date": "Monday", "time": "2 pm"}}
+{"text": "Book an appointment with a dermatologist today at 9 am", "intent": "book_appointment", "language": "en", "entities": {"specialty": "dermatology", "date": "today", "time": "9 am"}}
+{"text": "Book an appointment with a ent doctor today at 9 am", "intent": "book_appointment", "language": "en", "entities": {"specialty": "ent", "date": "today", "time": "9 am"}}
+{"text": "Book an appointment with a skin doctor Monday at 9 am", "intent": "book_appointment", "language": "en", "entities": {"specialty": "dermatology", "date": "Monday", "time": "9 am"}}
+{"text": "Book an appointment with a pediatrician next Friday at 10:30 am", "intent": "book_appointment", "language": "en", "entities": {"specialty": "pediatrics", "date": "next Friday", "time": "10:30 am"}}
+{"text": "Book an appointment with a child doctor Monday at 2 pm", "intent": "book_appointment", "language": "en", "entities": {"specialty": "pediatrics", "date": "Monday", "time": "2 pm"}}
+{"text": "Kindly schedule my OPD visit for pediatrics on next Friday 10:30 am", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "pediatrics", "date": "next Friday", "time": "10:30 am"}}
+{"text": "Kindly schedule my OPD visit for ent doctor on today 2 pm", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "ent", "date": "today", "time": "2 pm"}}
+{"text": "Can you fix an appointment with cardiologist please", "intent": "book_appointment", "language": "en-IN", "entities": {"specialty": "cardiology"}}
+{"text": "Book an appointment with a dermatologist tomorrow at 2 pm", "intent": "book_appointment", "language": "en", "entities": {"specialty": "dermatology", "date": "tomorrow", "time": "2 pm"}}
+{"text": "Book an appointment with a eye doctor today at 2 pm", "intent": "book_appointment", "language": "en", "entities": {"specialty": "ophthalmology", "date": "today", "time": "2 pm"}}
+{"text": "Cancel my visit with Dr. Anita Sharma", "intent": "cancel_appointment", "language": "en", "entities": {"doctor_name": "Dr. Anita Sharma"}}
+{"text": "Cancel my visit with Dr. Arjun Rao", "intent": "cancel_appointment", "language": "en", "entities": {"doctor_name": "Dr. Arjun Rao"}}
+{"text": "Cancel my appointment on next Friday", "intent": "cancel_appointment", "language": "en", "entities": {"date": "next Friday"}}
+{"text": "Drop appointment APT-101", "intent": "cancel_appointment", "language": "en", "entities": {"appointment_id": "APT-101"}}
+{"text": "what can you do", "intent": "capabilities", "language": "en", "entities": {}}
+{"text": "Do I have any appointment today?", "intent": "check_appointment", "language": "en", "entities": {}}
+{"text": "What is my appointment status?", "intent": "check_appointment", "language": "en", "entities": {}}
+{"text": "ನನ್ನ ಅಪಾಯಿಂಟ್ಮೆಂಟ್ ಸ್ಥಿತಿ ಪರಿಶೀಲಿಸಿ", "intent": "check_appointment", "language": "kn", "entities": {}}
+{"text": "Check status of appointment APT-101", "intent": "check_appointment", "language": "en", "entities": {"appointment_id": "APT-101"}}
+{"text": "goodbye", "intent": "exit", "language": "en", "entities": {}}
+{"text": "Which eye specialist is available today?", "intent": "find_doctor", "language": "en-IN", "entities": {"specialty": "ophthalmology", "date": "today"}}
+{"text": "Which cardiology is available today?", "intent": "find_doctor", "language": "en-IN", "entities": {"specialty": "cardiology", "date": "today"}}
+{"text": "Find a skin doctor", "intent": "find_doctor", "language": "en", "entities": {"specialty": "dermatology"}}
+{"text": "Search for Dr. Smith", "intent": "find_doctor", "language": "en", "entities": {"doctor_name": "Dr. Smith"}}
+{"text": "Which dentist is available today?", "intent": "find_doctor", "language": "en-IN", "entities": {"specialty": "dentistry", "date": "today"}}
+{"text": "Find a dental doctor", "intent": "find_doctor", "language": "en", "entities": {"specialty": "dentistry"}}
+{"text": "Search available brain doctor doctors", "intent": "find_doctor", "language": "en", "entities": {"specialty": "neurology"}}
+{"text": "Show me eye doctor list", "intent": "find_doctor", "language": "en", "entities": {"specialty": "ophthalmology"}}
+{"text": "Search available nerve specialist doctors", "intent": "find_doctor", "language": "en", "entities": {"specialty": "neurology"}}
+{"text": "Show me ent doctor list", "intent": "find_doctor", "language": "en", "entities": {"specialty": "ent"}}
+{"text": "Show me skin specialist list", "intent": "find_doctor", "language": "en", "entities": {"specialty": "dermatology"}}
+{"text": "Find a ent specialist", "intent": "find_doctor", "language": "en", "entities": {"specialty": "ent"}}
+{"text": "Search available neurology doctors", "intent": "find_doctor", "language": "en", "entities": {"specialty": "neurology"}}
+{"text": "Is Dr. Smith available?", "intent": "find_doctor", "language": "en", "entities": {"doctor_name": "Dr. Smith"}}
+{"text": "Which nerve specialist is available today?", "intent": "find_doctor", "language": "en-IN", "entities": {"specialty": "neurology", "date": "today"}}
+{"text": "Which pediatrics is available today?", "intent": "find_doctor", "language": "en-IN", "entities": {"specialty": "pediatrics", "date": "today"}}
+{"text": "Show me heart specialist list", "intent": "find_doctor", "language": "en", "entities": {"specialty": "cardiology"}}
+{"text": "Which dermatologist is available today?", "intent": "find_doctor", "language": "en-IN", "entities": {"specialty": "dermatology", "date": "today"}}
+{"text": "Find a child doctor", "intent": "find_doctor", "language": "en", "entities": {"specialty": "pediatrics"}}
+{"text": "Find a brain doctor", "intent": "find_doctor", "language": "en", "entities": {"specialty": "neurology"}}
+{"text": "Which child doctor is available today?", "intent": "find_doctor", "language": "en-IN", "entities": {"specialty": "pediatrics", "date": "today"}}
+{"text": "Search available orthopedics doctors", "intent": "find_doctor", "language": "en", "entities": {"specialty": "orthopedics"}}
+{"text": "Is Dr. Arjun Rao available?", "intent": "find_doctor", "language": "en", "entities": {"doctor_name": "Dr. Arjun Rao"}}
+{"text": "hello", "intent": "greeting", "language": "en", "entities": {}}
+{"text": "tell me about yourself", "intent": "identity", "language": "en", "entities": {}}
+{"text": "which tablet should I take for stomach pain?", "intent": "medical_advice_restricted", "language": "en", "entities": {}}
+{"text": "Show my prescriptions", "intent": "patient_queries", "language": "en", "entities": {"query_topic": "prescriptions"}}
+{"text": "Check my visit history", "intent": "patient_queries", "language": "en", "entities": {"query_topic": "visit_history"}}
+{"text": "Show my billing invoices", "intent": "patient_queries", "language": "en", "entities": {"query_topic": "billing"}}
+{"text": "Kindly check my prescription refills", "intent": "patient_queries", "language": "en-IN", "entities": {"query_topic": "prescriptions"}}
+{"text": "Reschedule appointment APT-204 to today at 9 am", "intent": "reschedule_appointment", "language": "en", "entities": {"appointment_id": "APT-204", "date": "today", "time": "9 am"}}
+{"text": "Reschedule appointment APT-77 to tomorrow at 10:30 am", "intent": "reschedule_appointment", "language": "en", "entities": {"appointment_id": "APT-77", "date": "tomorrow", "time": "10:30 am"}}
+{"text": "Reschedule appointment APT-101 to Monday at 10:30 am", "intent": "reschedule_appointment", "language": "en", "entities": {"appointment_id": "APT-101", "date": "Monday", "time": "10:30 am"}}
+{"text": "Can we prepone my visit to Monday 10:30 am", "intent": "reschedule_appointment", "language": "en-IN", "entities": {"date": "Monday", "time": "10:30 am"}}
+{"text": "Reschedule appointment APT-309 to tomorrow at 9 am", "intent": "reschedule_appointment", "language": "en", "entities": {"appointment_id": "APT-309", "date": "tomorrow", "time": "9 am"}}
+{"text": "Reschedule appointment APT-512 to today at 9 am", "intent": "reschedule_appointment", "language": "en", "entities": {"appointment_id": "APT-512", "date": "today", "time": "9 am"}}
+{"text": "Kindly postpone my appointment to Monday 9 am", "intent": "reschedule_appointment", "language": "en-IN", "entities": {"date": "Monday", "time": "9 am"}}
+{"text": "Kindly postpone my appointment to tomorrow 10:30 am", "intent": "reschedule_appointment", "language": "en-IN", "entities": {"date": "tomorrow", "time": "10:30 am"}}
+{"text": "Reschedule appointment APT-309 to tomorrow at 10:30 am", "intent": "reschedule_appointment", "language": "en", "entities": {"appointment_id": "APT-309", "date": "tomorrow", "time": "10:30 am"}}
+{"text": "tell me the current time", "intent": "time", "language": "en", "entities": {}}
+{"text": "I need a bus stop clinic", "intent": "unknown", "language": "en", "entities": {}}
