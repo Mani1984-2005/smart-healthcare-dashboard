@@ -1,6 +1,6 @@
 # MediCare Pro — Backup, Disaster Recovery & Rollback Guide (Phase 4.7)
 
-> **Verification Status**: Backup and restore scripts (`scripts/backup-postgres.sh`, `scripts/restore-postgres.sh`) are implemented and syntax-verified, but an end-to-end live restore drill has **not** yet been executed in this container because no PostgreSQL server is provisioned locally. **Do not claim production recoverability until the restore drill in Section 4 is executed and logged against a provisioned PostgreSQL 16 staging instance.**
+> **Verification Status**: Backup and restore scripts (`scripts/backup-postgres.sh`, `scripts/restore-postgres.sh`) are implemented and syntax-verified, **but the documented automated backup procedure is currently UNVERIFIED** because the prior cron example used `medicare_app`, which lacks `SELECT` access on `18` tables (including `custom_sql_migrations` and `_prisma_migrations`). **Do not use `medicare_app` for full database backups, and do not claim production recoverability until a dedicated backup role is provisioned and an end-to-end isolated restore drill is executed and logged.**
 
 ## 1. Recovery Objectives (Pilot Targets)
 
@@ -20,9 +20,11 @@ BACKUP_PASSPHRASE="<from-secrets-manager>" \
   -e BACKUP_PASSPHRASE pg-backup
 ```
 
-### Direct Host / Cron Schedule (every 6 hours)
+### Direct Host / Cron Schedule (every 6 hours — UNVERIFIED until `medicare_backup` is provisioned)
+> **Credential Prerequisite (NOT YET PROVISIONED):** Do **not** use `medicare_app` (runtime role, lacks `SELECT` on `18` tables) or `medicare_migrator` (schema-owner/DDL role) for automated backups. Provision a dedicated least-privilege backup role (`medicare_backup` — **proposed, does not exist yet**) with `LOGIN`, `NOSUPERUSER`, `NOCREATEDB`, `NOCREATEROLE`, `NOBYPASSRLS`, `NOREPLICATION`, and read-only `pg_read_all_data` (or explicit `SELECT` on all tables and sequences), and supply its password via a protected `PGPASSFILE` / secret manager—never in scripts, Git, command-line arguments, or logs.
+
 ```cron
-0 */6 * * * root PGHOST=postgres PGPORT=5432 PGUSER=medicare_app PGDATABASE=medicare_pro BACKUP_DIR=/var/backups/medicare-pro RETENTION_DAYS=30 /opt/medicare-pro/scripts/backup-postgres.sh >> /var/log/medicare-backup.log 2>&1
+0 */6 * * * root PGHOST=postgres PGPORT=5432 PGUSER=medicare_backup PGPASSFILE=/etc/medicare-pro/backup.pgpass PGDATABASE=medicare_pro BACKUP_DIR=/var/backups/medicare-pro RETENTION_DAYS=30 /opt/medicare-pro/scripts/backup-postgres.sh >> /var/log/medicare-backup.log 2>&1
 ```
 
 ### Private Clinical Documents Backup
