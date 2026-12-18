@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import io
 import os
+from pathlib import Path
 import queue
 import subprocess
+import tempfile
 import threading
 from abc import ABC, abstractmethod
+
+import numpy as np
+from scipy.io import wavfile
 
 from mvi.config import MVIConfig
 
@@ -26,6 +32,10 @@ class BaseTTSEngine(ABC):
     def stop(self) -> None:
         """Interrupt any active speech playback."""
 
+    def synthesize_wav_bytes(self, text: str) -> bytes:
+        """Synthesize text offline into WAV audio bytes (optional engine capability)."""
+        raise TTSError(f"{type(self).__name__} does not support WAV byte synthesis.")
+
 
 class NullTTSEngine(BaseTTSEngine):
     """No-op TTS engine used when TTS is disabled or in headless tests."""
@@ -35,6 +45,14 @@ class NullTTSEngine(BaseTTSEngine):
 
     def stop(self) -> None:
         return None
+
+    def synthesize_wav_bytes(self, text: str) -> bytes:
+        if not text or not text.strip():
+            raise TTSError("Speech text must not be empty.")
+        buf = io.BytesIO()
+        silent = np.zeros(1600, dtype=np.int16)  # 0.1s @ 16 kHz mono
+        wavfile.write(buf, 16000, silent)
+        return buf.getvalue()
 
 
 class WindowsSAPITTSEngine(BaseTTSEngine):
@@ -117,6 +135,97 @@ class WindowsSAPITTSEngine(BaseTTSEngine):
                 except Exception:
                     pass
                 self._active_proc = None
+
+    def synthesize_wav_bytes(self, text: str) -> bytes:
+        """Synthesize text offline to WAV bytes using Windows SAPI without temp-file leaks."""
+        if not text or not text.strip():
+            raise TTSError("Speech text must not be empty.")
+
+        ps_script = (
+            "Add-Type -AssemblyName System.Speech; "
+            "$synth = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+            "try { "
+            "  $synth.Rate = [int]$env:MVI_TTS_INTERNAL_RATE; "
+            "  $synth.Volume = [int]$env:MVI_TTS_INTERNAL_VOL; "
+            "  if ($env:MVI_TTS_INTERNAL_VOICE) { "
+            "    try { $synth.SelectVoice($env:MVI_TTS_INTERNAL_VOICE) } catch {} "
+            "  } "
+            "  $synth.SetOutputToWaveFile($env:MVI_TTS_INTERNAL_OUT); "
+            "  $synth.Speak($env:MVI_TTS_INTERNAL_TEXT); "
+            "} finally { "
+            "  $synth.SetOutputToNull(); "
+            "  $synth.Dispose(); "
+            "}"
+        )
+
+        with tempfile.TemporaryDirectory(prefix="mvi_tts_") as tmpdir:
+            out_path = Path(tmpdir) / "speech.wav"
+            env = os.environ.copy()
+            env["MVI_TTS_INTERNAL_TEXT"] = text.strip()
+            env["MVI_TTS_INTERNAL_RATE"] = str(self.rate)
+            env["MVI_TTS_INTERNAL_VOL"] = str(self.volume)
+            env["MVI_TTS_INTERNAL_VOICE"] = self.voice or ""
+            env["MVI_TTS_INTERNAL_OUT"] = str(out_path)
+
+            try:
+                proc = subprocess.Popen(
+                    [
+                        "powershell.exe",
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-Command",
+                        ps_script,
+                    ],
+                    env=env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                _, stderr = proc.communicate(timeout=45)
+                if proc.returncode not in (0, None):
+                    raise TTSError(
+                        f"Windows TTS WAV synthesis exited with code {proc.returncode}: {(stderr or '').strip()}"
+                    )
+                if not out_path.is_file():
+                    raise TTSError("Windows TTS did not produce a WAV output file.")
+                wav_bytes = out_path.read_bytes()
+            except subprocess.TimeoutExpired as exc:
+                proc.terminate()
+                raise TTSError("Windows TTS WAV synthesis timed out.") from exc
+            except FileNotFoundError as exc:
+                raise TTSError("powershell.exe is not available for Windows TTS.") from exc
+            except TTSError:
+                raise
+            except Exception as exc:
+                raise TTSError(f"Windows TTS WAV synthesis failed: {exc}") from exc
+
+        if len(wav_bytes) < 44 or wav_bytes[:4] != b"RIFF" or wav_bytes[8:12] != b"WAVE":
+            raise TTSError("Generated audio is not a valid WAV stream.")
+        return wav_bytes
+
+
+def synthesize_wav_bytes(
+    text: str,
+    *,
+    rate: int = 0,
+    volume: int = 100,
+    voice: str | None = None,
+    engine: BaseTTSEngine | None = None,
+) -> bytes:
+    """Synthesize spoken text into offline WAV bytes using a local TTS engine."""
+    if not isinstance(text, str) or not text.strip():
+        raise TTSError("Speech text must not be empty.")
+    if not (-10 <= rate <= 10):
+        raise TTSError(f"TTS rate must be between -10 and 10, got {rate}.")
+    if not (0 <= volume <= 100):
+        raise TTSError(f"TTS volume must be between 0 and 100, got {volume}.")
+
+    active_engine = (
+        engine
+        if engine is not None
+        else WindowsSAPITTSEngine(rate=rate, volume=volume, voice=voice)
+    )
+    return active_engine.synthesize_wav_bytes(text)
 
 
 class TTSService:

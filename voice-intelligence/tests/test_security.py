@@ -250,3 +250,60 @@ def test_rs256_jwks_verification_kid_selection_rotation_and_no_hs256_fallback() 
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_patient_role_without_patient_id_does_not_fallback_to_subject() -> None:
+    token = mint_test_jwt(sub="550e8400-e29b-41d4-a716-446655440000", roles=["patient"])
+    cfg = MVIConfig(jwt_secret=TEST_SECRET)
+    principal = authenticate_bearer_header(f"Bearer {token}", cfg)
+    assert principal.patient_id is None
+    with pytest.raises(AuthorizationError, match="verified patient_id claim is required"):
+        authorize_patient_access(principal, None)
+
+
+def test_hospital_id_claim_populates_tenant_id_and_rejects_cross_hospital() -> None:
+    payload = {
+        "sub": "doc-1",
+        "realm_access": {"roles": ["doctor"]},
+        "hospital_id": "hosp-a",
+        "exp": int(time.time()) + 300,
+    }
+    token = jwt.encode(payload, TEST_SECRET, algorithm="HS256")
+    cfg = MVIConfig(jwt_secret=TEST_SECRET, jwt_audience=None)
+    principal = authenticate_bearer_header(f"Bearer {token}", cfg)
+    assert principal.tenant_id == "hosp-a"
+    assert authorize_tenant_access(principal, "hosp-a") == "hosp-a"
+    with pytest.raises(AuthorizationError, match="cross-tenant"):
+        authorize_tenant_access(principal, "hosp-b")
+
+
+def test_api_cors_and_speak_endpoint() -> None:
+    from fastapi.testclient import TestClient
+    from mvi.api import create_app
+    from mvi.tts import NullTTSEngine
+
+    cfg = MVIConfig(auth_enabled=True, jwt_secret=TEST_SECRET)
+    app = create_app(
+        cfg,
+        tts_synthesizer=lambda text, **_kw: NullTTSEngine().synthesize_wav_bytes(text),
+    )
+    tok = mint_test_jwt(sub="pat-15", roles=["patient"], patient_id="15")
+    with TestClient(app) as client:
+        preflight = client.options(
+            "/api/v1/voice/speak",
+            headers={
+                "Origin": "http://localhost:5173",
+                "Access-Control-Request-Method": "POST",
+            },
+        )
+        assert preflight.status_code == 200
+        assert preflight.headers.get("access-control-allow-origin") == "http://localhost:5173"
+
+        resp = client.post(
+            "/api/v1/voice/speak",
+            headers={"Authorization": f"Bearer {tok}"},
+            json={"text": "Your appointment is confirmed."},
+        )
+        assert resp.status_code == 200
+        assert resp.headers.get("content-type") == "audio/wav"
+        assert resp.content[:4] == b"RIFF"

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 import io
@@ -25,6 +27,7 @@ from scipy.io import wavfile
 from mvi import __version__
 from mvi.config import MVIConfig, load_config
 from mvi.dialogue_manager import DialogueManager
+from mvi.intent_engine import classify_intent, extract_entities
 from mvi.medicare_client import MediCareAuthError, MediCareBackendError, MediCareClient
 from mvi.state_store import (
     RateLimitUnavailableError,
@@ -42,7 +45,7 @@ from mvi.security import (
     authorize_tenant_access,
     get_phi_safe_logger,
 )
-from mvi.stt import STTService
+from mvi.stt import InvalidAudioError, STTError, STTService
 from mvi.tts import TTSError, synthesize_wav_bytes
 
 
@@ -687,6 +690,17 @@ def create_app(
         app.state.session_store = session_store
         app.state.sessions = session_store
         app.state.stt_service = stt_service
+        app.state.stt_init_lock = threading.Lock()
+        app.state.stt_semaphore = asyncio.Semaphore(active_config.stt_max_concurrent)
+        app.state.stt_executor = ThreadPoolExecutor(
+            max_workers=active_config.stt_max_concurrent,
+            thread_name_prefix="mvi-stt",
+        )
+        app.state.shutting_down = False
+        if active_config.stt_preload_on_startup and app.state.stt_service is None:
+            preloaded = STTService(active_config)
+            await asyncio.to_thread(preloaded.load)
+            app.state.stt_service = preloaded
         app.state.jwks_verifier = (
             JWKSVerifier(
                 active_config.keycloak_jwks_uri,
@@ -700,10 +714,18 @@ def create_app(
         app.state.medicare_client = (
             medicare_client if medicare_client is not None else MediCareClient(active_config)
         )
+        # Lightweight read-only NLU/dialogue warmup (no GPU/STT models, no PHI)
+        _warmup_text = "book an appointment tomorrow at 3 pm"
+        classify_intent(_warmup_text)
+        extract_entities(_warmup_text)
+        DialogueManager().process_turn(_warmup_text)
         logger.info("MVI FastAPI service initialized (auth_enabled=%s)", active_config.auth_enabled)
         try:
             yield
         finally:
+            app.state.shutting_down = True
+            if getattr(app.state, "stt_executor", None) is not None:
+                app.state.stt_executor.shutdown(wait=True, cancel_futures=True)
             if owns_client and app.state.medicare_client is not None:
                 await app.state.medicare_client.aclose()
             if state_db is not None:
@@ -892,10 +914,17 @@ def create_app(
                 detail="Too many transcription requests. Please retry shortly.",
             )
 
-        stt: STTService | None = app.state.stt_service
-        if stt is None:
-            stt = STTService(active_config)
-            app.state.stt_service = stt
+        if getattr(app.state, "shutting_down", False):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Service is shutting down.",
+            )
+
+        with app.state.stt_init_lock:
+            stt: STTService | None = app.state.stt_service
+            if stt is None:
+                stt = STTService(active_config)
+                app.state.stt_service = stt
 
         try:
             raw_bytes = base64.b64decode(payload.audio_base64, validate=True)
@@ -913,7 +942,39 @@ def create_app(
                 detail=f"Invalid WAV payload: {exc}",
             ) from exc
 
-        result = await anyio.to_thread.run_sync(stt.transcribe, audio)
+        stt_semaphore: asyncio.Semaphore = app.state.stt_semaphore
+        try:
+            await asyncio.wait_for(stt_semaphore.acquire(), timeout=0.05)
+        except TimeoutError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Transcription capacity is saturated. Please retry shortly.",
+                headers={"Retry-After": "1"},
+            ) from exc
+
+        loop = asyncio.get_running_loop()
+        fut = loop.run_in_executor(app.state.stt_executor, stt.transcribe, audio)
+        fut.add_done_callback(lambda _f: loop.call_soon_threadsafe(stt_semaphore.release))
+        try:
+            result = await asyncio.wait_for(
+                asyncio.shield(fut),
+                timeout=active_config.stt_timeout_seconds,
+            )
+        except TimeoutError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+                detail="Audio transcription timed out.",
+            ) from exc
+        except InvalidAudioError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
+        except STTError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Speech-to-text service is temporarily unavailable.",
+            ) from exc
         logger.info(
             "Audio transcribed subject=%s lang=%s dur=%.2fs",
             principal.subject,

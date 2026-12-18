@@ -44,7 +44,7 @@ Always synchronize `PRIVATE_STORAGE_DIR` (`/data/private-prescription-uploads`) 
    ```
 3. **Verify script outputs**:
    - `sha256sum -c` passes (`OK`).
-   - OpenSSL AES-256-CBC decryption succeeds.
+   - Authenticated AES-256-GCM (`MCPG1`) tag verification and decryption succeed.
    - `pg_restore --list` validates archive integrity.
    - Post-restore row counts match expected pre-incident counts for `patients`, `prescriptions`, `prescription_uploads`, and `audit_logs`.
 4. **Promote verified database** during maintenance window and validate `GET /api/health/ready` returns HTTP `200` (`status: "ready"`).

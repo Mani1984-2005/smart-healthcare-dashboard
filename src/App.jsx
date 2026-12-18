@@ -19,6 +19,7 @@ import {
 import Navbar from "./components/Navbar";
 import Toast from "./components/Toast";
 import ErrorBoundary from "./components/common/ErrorBoundary";
+const VikrantVoiceWidget = lazy(() => import("./components/voice/VikrantVoiceWidget"));
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false } },
@@ -40,8 +41,6 @@ const GeoIntelligencePage = lazy(() => import("./pages/GeoIntelligencePage"));
 
 import { useToast } from "./hooks/usetoast.jsx";
 import { useAuth } from "./context/AuthContext";
-import { signInWithPopup } from "firebase/auth";
-import { auth, googleProvider } from "./firebase";
 
 const LOGIN_ROLES = [
   {
@@ -71,7 +70,14 @@ const LOGIN_ROLES = [
   },
 ];
 
-function LoginScreen({ darkMode, onLogin }) {
+function LoginScreen({
+  darkMode,
+  onLogin,
+  onOidcLogin,
+  oidcConfigured,
+  demoEnabled,
+  authError,
+}) {
   return (
     <div className={darkMode ? "dark" : ""}>
       <div className="aura-canvas min-h-screen flex items-center justify-center p-4 sm:p-6 lg:p-8 overflow-hidden">
@@ -115,31 +121,59 @@ function LoginScreen({ darkMode, onLogin }) {
           </div>
 
           <div className="space-y-2.5">
-            {LOGIN_ROLES.map(({ name, subtitle, Icon }) => (
-              <button
-                key={name}
-                type="button"
-                onClick={() => onLogin(name)}
-                className="selector-pill w-full px-4 py-3.5 rounded-2xl flex items-center justify-between gap-3 text-left group"
-              >
-                <div className="flex items-center gap-3.5 min-w-0">
-                  <div className="w-10 h-10 rounded-xl bg-primary-50 dark:bg-primary-500/15 text-primary-600 dark:text-primary-300 flex items-center justify-center shrink-0 group-hover:bg-primary-500 group-hover:text-white transition-colors">
-                    <Icon size={18} />
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-sm font-semibold text-slate-900 dark:text-white">
-                      Continue as {name}
-                    </p>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                      {subtitle}
-                    </p>
-                  </div>
+            <button
+              type="button"
+              onClick={onOidcLogin}
+              className="w-full px-4 py-3.5 rounded-2xl bg-teal-600 hover:bg-teal-700 text-white font-semibold text-sm flex items-center justify-between shadow-md transition"
+            >
+              <span>Sign in with Keycloak (OIDC PKCE)</span>
+              <ArrowUpRight size={16} />
+            </button>
+
+            {!oidcConfigured && (
+              <p className="text-[11px] text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl px-3 py-2">
+                Keycloak OIDC is not configured yet (set VITE_KEYCLOAK_URL, VITE_KEYCLOAK_REALM, VITE_KEYCLOAK_CLIENT_ID).
+              </p>
+            )}
+
+            {authError && (
+              <p role="alert" className="text-[11px] text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 rounded-xl px-3 py-2">
+                {authError}
+              </p>
+            )}
+
+            {demoEnabled && (
+              <>
+                <div className="pt-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400 text-center">
+                  Local UI Demo Preview (No Backend Token)
                 </div>
-                <span className="w-8 h-8 rounded-full bg-white/80 dark:bg-slate-800 flex items-center justify-center text-slate-500 group-hover:bg-primary-500 group-hover:text-white transition-all shrink-0">
-                  <ArrowUpRight size={15} />
-                </span>
-              </button>
-            ))}
+                {LOGIN_ROLES.map(({ name, subtitle, Icon }) => (
+                  <button
+                    key={name}
+                    type="button"
+                    onClick={() => onLogin(name)}
+                    className="selector-pill w-full px-4 py-3.5 rounded-2xl flex items-center justify-between gap-3 text-left group"
+                  >
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <div className="w-10 h-10 rounded-xl bg-primary-50 dark:bg-primary-500/15 text-primary-600 dark:text-primary-300 flex items-center justify-center shrink-0 group-hover:bg-primary-500 group-hover:text-white transition-colors">
+                        <Icon size={18} />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                          Demo: {name}
+                        </p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                          {subtitle}
+                        </p>
+                      </div>
+                    </div>
+                    <span className="w-8 h-8 rounded-full bg-white/80 dark:bg-slate-800 flex items-center justify-center text-slate-500 group-hover:bg-primary-500 group-hover:text-white transition-all shrink-0">
+                      <ArrowUpRight size={15} />
+                    </span>
+                  </button>
+                ))}
+              </>
+            )}
           </div>
         </div>
       </div>
@@ -148,7 +182,16 @@ function LoginScreen({ darkMode, onLogin }) {
 }
 
 function AppLayout() {
-  const { user, logout, loginAsGuest, loading } = useAuth();
+  const {
+    user,
+    logout,
+    loginAsGuest,
+    loginWithOidc,
+    oidcConfigured,
+    demoEnabled,
+    authError,
+    loading,
+  } = useAuth();
   const { toasts, addToast, removeToast } = useToast();
 
   const [darkMode, setDarkMode] = useState(
@@ -173,26 +216,30 @@ function AppLayout() {
     localStorage.setItem("role", userRole);
   }, [userRole]);
 
-  // Login handler with graceful fallback for preview iframe
+  // Demo-only login handler (never used as a fallback for production OIDC)
   const handleLogin = async (role) => {
+    if (!demoEnabled) {
+      addToast("Authentication required", "Sign in with Keycloak OIDC.", "error");
+      return;
+    }
     try {
+      const [{ signInWithPopup }, { auth, googleProvider }] = await Promise.all([
+        import("firebase/auth"),
+        import("./firebase"),
+      ]);
       const result = await signInWithPopup(auth, googleProvider);
       localStorage.setItem("role", role);
       setUserRole(role);
       addToast(
-        "Login successful",
-        `Welcome ${result.user?.displayName || role}`,
-        "success"
+        "Demo Login",
+        `Previewing as ${result.user?.displayName || role} (no backend JWT)`,
+        "info"
       );
-    } catch (err) {
-      console.warn(
-        "Google popup sign-in blocked or unavailable in iframe, using role session:",
-        err
-      );
+    } catch {
       loginAsGuest(role);
       localStorage.setItem("role", role);
       setUserRole(role);
-      addToast("Logged in as " + role, "Welcome to MediCare Pro", "success");
+      addToast("Demo preview: " + role, "UI preview only — no backend token", "info");
     }
   };
 
@@ -290,7 +337,16 @@ function AppLayout() {
   }
 
   if (!user) {
-    return <LoginScreen darkMode={darkMode} onLogin={handleLogin} />;
+    return (
+      <LoginScreen
+        darkMode={darkMode}
+        onLogin={handleLogin}
+        onOidcLogin={loginWithOidc}
+        oidcConfigured={oidcConfigured}
+        demoEnabled={demoEnabled}
+        authError={authError}
+      />
+    );
   }
 
   return (
@@ -321,6 +377,9 @@ function AppLayout() {
           />
 
           <Toast toasts={toasts} removeToast={removeToast} />
+          <Suspense fallback={null}>
+            <VikrantVoiceWidget darkMode={darkMode} currentUser={user} />
+          </Suspense>
 
           <main id="main-content" tabIndex={-1} className="flex-1 flex flex-col outline-none">
             <ErrorBoundary>

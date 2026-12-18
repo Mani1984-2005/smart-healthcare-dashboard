@@ -3,9 +3,15 @@
 # Single-hospital pilot / staging deployment with isolated private clinical
 # document storage, readiness probes, migration job, and backup profile.
 #
-#   docker compose --env-file .env.production --profile migrate run --rm migrate
+#   MIGRATOR_PASSWORD_FILE=/path/to/migrator_pg_password.txt \
+#     docker compose --env-file .env.production --profile migrate run --rm migrate
 #   docker compose --env-file .env.production up -d --build
 #   docker compose --env-file .env.production --profile backup run --rm pg-backup
+#
+# Note: Windows host secret directories (e.g. E:\MediCare-Secrets) are NOT
+# automatically accessible inside Linux containers. Provision the file-backed
+# Docker secret externally (default: ./secrets/migrator_pg_password.txt)
+# before running the `migrate` profile.
 # =============================================================================
 name: medicare-pro
 
@@ -99,9 +105,11 @@ services:
       NODE_ENV: production
       PGHOST: postgres
       PGPORT: 5432
-      PGUSER: ${PGUSER:-medicare_app}
-      PGPASSWORD: ${PGPASSWORD:?PGPASSWORD is required}
+      PGUSER: ${MIGRATOR_PGUSER:-medicare_migrator}
+      PGPASSWORD_FILE: /run/secrets/migrator_pg_password
       PGDATABASE: ${PGDATABASE:-medicare_pro}
+    secrets:
+      - migrator_pg_password
     networks: [backend-net]
     profiles: ["migrate"]
 
@@ -113,9 +121,11 @@ services:
     environment:
       PGHOST: postgres
       PGPORT: 5432
-      PGUSER: ${PGUSER:-medicare_app}
-      PGPASSWORD: ${PGPASSWORD:?PGPASSWORD is required}
+      PGUSER: ${BACKUP_PGUSER:-medicare_backup}
+      PGPASSWORD_FILE: /run/secrets/backup_pg_password
       PGDATABASE: ${PGDATABASE:-medicare_pro}
+    secrets:
+      - backup_pg_password
     volumes:
       - pgbackups:/backups
       - ./scripts:/scripts:ro
@@ -129,6 +139,12 @@ networks:
     internal: true
   frontend-net:
     driver: bridge
+
+secrets:
+  migrator_pg_password:
+    file: ${MIGRATOR_PASSWORD_FILE:-./secrets/migrator_pg_password.txt}
+  backup_pg_password:
+    file: ${BACKUP_PASSWORD_FILE:-./secrets/backup_pg_password.txt}
 
 volumes:
   pgdata:

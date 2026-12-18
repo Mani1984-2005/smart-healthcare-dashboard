@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import uuid
 from typing import Any
 
 import httpx
@@ -317,12 +318,20 @@ class MediCareClient:
         reason: str | None = None,
     ) -> dict[str, Any]:
         base = self.config.medicare_appointments_path.rstrip("/")
+        clean_reason = reason.strip() if isinstance(reason, str) else ""
+        if len(clean_reason) > 500:
+            raise ValueError("Cancellation reason must be 500 characters or fewer.")
         return await self._request(
             "DELETE",
             f"{base}/{appointment_id}",
             token=token,
-            json_body={"reason": reason} if reason else None,
+            params={"reason": clean_reason} if clean_reason else None,
+            json_body={"reason": clean_reason} if clean_reason else None,
         )
+
+    @staticmethod
+    def build_reschedule_idempotency_key() -> str:
+        return f"mvi-resched-{uuid.uuid4().hex}"
 
     async def reschedule_appointment(
         self,
@@ -331,12 +340,15 @@ class MediCareClient:
         new_date: str,
         new_time: str,
         token: str,
+        idempotency_key: str | None = None,
     ) -> dict[str, Any]:
         base = self.config.medicare_appointments_path.rstrip("/")
         canonical_time = normalize_appointment_time(new_time)
+        key = idempotency_key or self.build_reschedule_idempotency_key()
         return await self._request(
             "PATCH",
             f"{base}/{appointment_id}/reschedule",
             token=token,
             json_body={"date": new_date, "time": canonical_time},
+            extra_headers={"Idempotency-Key": key},
         )

@@ -1,4 +1,4 @@
-"""Tests for Phase 2 date normalization, dialogue state machine, low-confidence & language fallback."""
+﻿"""Tests for Phase 2 date normalization, dialogue state machine, low-confidence & language fallback."""
 
 from __future__ import annotations
 
@@ -54,9 +54,16 @@ def test_extract_entities_11th_december_2026() -> None:
     assert ent_pm["time"] == "4 pm"
 
 
+
 def test_complete_simulated_appointment_conversation_state_machine() -> None:
+    from datetime import date, timedelta
+
     dm = DialogueManager()
     assert dm.state.state == DialogueState.IDLE
+
+    appointment_date = date.today() + timedelta(days=1)
+    date_text = appointment_date.strftime("%d %B %Y")
+    expected_iso = appointment_date.isoformat()
 
     t1 = dm.process_turn("I want to book an appointment")
     assert t1.state == DialogueState.WAITING_FOR_SPECIALTY
@@ -66,27 +73,27 @@ def test_complete_simulated_appointment_conversation_state_machine() -> None:
     assert t2.state == DialogueState.WAITING_FOR_DATE
     assert t2.entities["specialty"] == "dermatology"
 
-    # Unrelated speech during WAITING_FOR_DATE must NOT corrupt specialty or state
+    # Unrelated speech must not corrupt the conversation.
     t_unrel = dm.process_turn("I really like classical music and pizza")
     assert t_unrel.state == DialogueState.WAITING_FOR_DATE
     assert t_unrel.entities["specialty"] == "dermatology"
 
-    # Low-confidence STT must ask to repeat without corrupting state
+    # Low-confidence STT must preserve the current state.
     t_low = dm.process_turn("mumble blur", low_confidence=True)
     assert t_low.state == DialogueState.WAITING_FOR_DATE
     assert t_low.intent == "clarification_needed"
     assert "repeat" in t_low.response.lower()
 
-    # Providing "11th December 2026" advances to WAITING_FOR_TIME_SLOT (never asks date again)
-    t3 = dm.process_turn("11th December 2026")
+    # A future appointment date should advance the state.
+    t3 = dm.process_turn(date_text)
     assert t3.state == DialogueState.WAITING_FOR_TIME_SLOT
-    assert t3.entities["date"] == "2026-12-11"
+    assert t3.entities["date"] == expected_iso
     assert "date" not in t3.missing_slots
 
     t4 = dm.process_turn("3 pm")
     assert t4.state == DialogueState.WAITING_FOR_CONFIRMATION
     assert t4.awaiting_confirmation is True
-    assert "2026-12-11" in t4.response
+    assert expected_iso in t4.response
 
     t5 = dm.process_turn("yes, confirm")
     assert t5.state == DialogueState.COMPLETED
@@ -116,3 +123,4 @@ def test_stt_language_fallback_from_indonesian_to_english(monkeypatch) -> None:
     assert calls == [None, "en"]
     assert res.language == "en"
     assert res.text == "Book dermatology"
+

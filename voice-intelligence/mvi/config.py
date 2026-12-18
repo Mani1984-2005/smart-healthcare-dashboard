@@ -1,3 +1,4 @@
+
 """Centralized configuration for MediCare Voice Intelligence (MVI)."""
 
 from __future__ import annotations
@@ -16,6 +17,26 @@ VALID_COMPUTE_TYPES = {"float16", "int8", "int8_float16", "float32"}
 
 class ConfigurationError(ValueError):
     """Raised when MVI configuration values are invalid."""
+
+
+DEFAULT_CORS_ORIGINS: tuple[str, ...] = (
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+)
+
+
+def _parse_cors_origins(
+    env: Mapping[str, str], key: str, default: tuple[str, ...]
+) -> tuple[str, ...]:
+    raw = env.get(key)
+    if raw is None or not raw.strip():
+        return default
+    origins = tuple(item.strip().rstrip("/") for item in raw.split(",") if item.strip())
+    if not origins:
+        return default
+    return origins
 
 
 def _parse_int(env: Mapping[str, str], key: str, default: int) -> int:
@@ -69,7 +90,11 @@ def _parse_bool(env: Mapping[str, str], key: str, default: bool) -> bool:
 
 
 def _parse_optional_str(
-    env: Mapping[str, str], key: str, default: str | None = None, *, lowercase: bool = True
+    env: Mapping[str, str],
+    key: str,
+    default: str | None = None,
+    *,
+    lowercase: bool = True,
 ) -> str | None:
     raw = env.get(key)
     if raw is None:
@@ -97,7 +122,7 @@ class MVIConfig:
     silence_duration_seconds: float = 1.0
     listen_timeout_seconds: float = 10.0
     max_record_seconds: float = 15.0
-    record_seconds: int = 8  # Legacy fallback / fixed capture limit
+    record_seconds: int = 8
     mic_keyword: str = "wh-1000xm4"
     mic_device_id: int | None = None
     allow_fallback_mic: bool = True
@@ -108,7 +133,7 @@ class MVIConfig:
     whisper_compute_type: str = "float16"
     whisper_fallback_device: str = "cpu"
     whisper_fallback_compute_type: str = "int8"
-    whisper_language: str | None = None  # None = automatic language detection
+    whisper_language: str | None = None
     whisper_beam_size: int = 5
     whisper_vad_filter: bool = True
     whisper_local_files_only: bool = True
@@ -141,6 +166,18 @@ class MVIConfig:
     jwt_audience: str | None = "medicare-pro-api"
     keycloak_jwks_uri: str | None = None
     log_level: str = "INFO"
+
+    # Optional local audio enhancement (disabled by default)
+    noise_suppression_enabled: bool = False
+
+    # Shared VIKRANT API host, CORS, session TTL, and rate-limit settings
+    api_host: str = "127.0.0.1"
+    api_port: int = 8000
+    cors_origins: tuple[str, ...] = DEFAULT_CORS_ORIGINS
+    session_idle_ttl_seconds: float = 1800.0
+    speak_rate_limit_per_minute: int = 30
+    converse_rate_limit_per_minute: int = 60
+    transcribe_rate_limit_per_minute: int = 30
 
     def __post_init__(self) -> None:
         self.validate()
@@ -225,7 +262,10 @@ class MVIConfig:
             raise ConfigurationError(
                 f"tts_volume must be between 0 and 100, got {self.tts_volume}."
             )
-        if not self.medicare_base_url or not self.medicare_base_url.startswith(("http://", "https://")):
+        if (
+            not self.medicare_base_url
+            or not self.medicare_base_url.startswith(("http://", "https://"))
+        ):
             raise ConfigurationError(
                 f"medicare_base_url must start with http:// or https://, got {self.medicare_base_url!r}."
             )
@@ -233,15 +273,54 @@ class MVIConfig:
             raise ConfigurationError(
                 f"medicare_timeout_seconds must be positive, got {self.medicare_timeout_seconds}."
             )
+        if any(origin == "*" for origin in self.cors_origins):
+            raise ConfigurationError(
+                "cors_origins must not contain wildcard '*' when credentials are enabled."
+            )
+        for origin in self.cors_origins:
+            if not origin.startswith(("http://", "https://")):
+                raise ConfigurationError(
+                    f"Each cors_origins entry must start with http:// or https://, got {origin!r}."
+                )
+        if self.session_idle_ttl_seconds <= 0:
+            raise ConfigurationError(
+                f"session_idle_ttl_seconds must be positive, got {self.session_idle_ttl_seconds}."
+            )
+        if not self.api_host or not self.api_host.strip():
+            raise ConfigurationError("api_host must be a non-empty string.")
+        if not (1 <= self.api_port <= 65535):
+            raise ConfigurationError(
+                f"api_port must be between 1 and 65535, got {self.api_port}."
+            )
+        if self.speak_rate_limit_per_minute < 1:
+            raise ConfigurationError(
+                f"speak_rate_limit_per_minute must be >= 1, got {self.speak_rate_limit_per_minute}."
+            )
+        if self.converse_rate_limit_per_minute < 1:
+            raise ConfigurationError(
+                f"converse_rate_limit_per_minute must be >= 1, got {self.converse_rate_limit_per_minute}."
+            )
+        if self.transcribe_rate_limit_per_minute < 1:
+            raise ConfigurationError(
+                f"transcribe_rate_limit_per_minute must be >= 1, got {self.transcribe_rate_limit_per_minute}."
+            )
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "MVIConfig":
         """Build and validate MVIConfig from environment variables."""
         source = os.environ if env is None else env
         venv_raw = source.get("MVI_VENV_DIR")
-        venv_dir = Path(venv_raw) if venv_raw and venv_raw.strip() else BASE_DIR / ".venv"
+        venv_dir = (
+            Path(venv_raw)
+            if venv_raw and venv_raw.strip()
+            else BASE_DIR / ".venv"
+        )
         tts_voice_raw = source.get("MVI_TTS_VOICE")
-        tts_voice = tts_voice_raw.strip() if tts_voice_raw and tts_voice_raw.strip() else None
+        tts_voice = (
+            tts_voice_raw.strip()
+            if tts_voice_raw and tts_voice_raw.strip()
+            else None
+        )
 
         return cls(
             base_dir=BASE_DIR,
@@ -261,23 +340,27 @@ class MVIConfig:
             record_seconds=_parse_int(source, "MVI_RECORD_SECONDS", 8),
             mic_keyword=source.get("MVI_MIC_KEYWORD", "wh-1000xm4").strip(),
             mic_device_id=_parse_optional_int(source, "MVI_MIC_DEVICE_ID"),
-            allow_fallback_mic=_parse_bool(source, "MVI_ALLOW_FALLBACK_MIC", True),
+            allow_fallback_mic=_parse_bool(
+                source, "MVI_ALLOW_FALLBACK_MIC", True
+            ),
             whisper_model_name=source.get("MVI_WHISPER_MODEL", "small").strip(),
             whisper_device=source.get("MVI_WHISPER_DEVICE", "cuda").strip().lower(),
-            whisper_compute_type=source.get("MVI_WHISPER_COMPUTE_TYPE", "float16")
-            .strip()
-            .lower(),
-            whisper_fallback_device=source.get("MVI_WHISPER_FALLBACK_DEVICE", "cpu")
-            .strip()
-            .lower(),
+            whisper_compute_type=source.get(
+                "MVI_WHISPER_COMPUTE_TYPE", "float16"
+            ).strip().lower(),
+            whisper_fallback_device=source.get(
+                "MVI_WHISPER_FALLBACK_DEVICE", "cpu"
+            ).strip().lower(),
             whisper_fallback_compute_type=source.get(
                 "MVI_WHISPER_FALLBACK_COMPUTE_TYPE", "int8"
-            )
-            .strip()
-            .lower(),
-            whisper_language=_parse_optional_str(source, "MVI_WHISPER_LANGUAGE", None),
+            ).strip().lower(),
+            whisper_language=_parse_optional_str(
+                source, "MVI_WHISPER_LANGUAGE", None
+            ),
             whisper_beam_size=_parse_int(source, "MVI_WHISPER_BEAM_SIZE", 5),
-            whisper_vad_filter=_parse_bool(source, "MVI_WHISPER_VAD_FILTER", True),
+            whisper_vad_filter=_parse_bool(
+                source, "MVI_WHISPER_VAD_FILTER", True
+            ),
             whisper_local_files_only=_parse_bool(
                 source, "MVI_WHISPER_LOCAL_ONLY", True
             ),
@@ -285,17 +368,57 @@ class MVIConfig:
             tts_rate=_parse_int(source, "MVI_TTS_RATE", 0),
             tts_volume=_parse_int(source, "MVI_TTS_VOLUME", 100),
             tts_voice=tts_voice,
-            medicare_base_url=source.get("MVI_MEDICARE_BASE_URL", "http://127.0.0.1:5000").strip().rstrip("/"),
-            medicare_timeout_seconds=_parse_float(source, "MVI_MEDICARE_TIMEOUT_SECONDS", 10.0),
-            medicare_appointments_path=source.get("MVI_MEDICARE_APPOINTMENTS_PATH", "/api/appointments").strip(),
-            medicare_doctors_path=source.get("MVI_MEDICARE_DOCTORS_PATH", "/api/doctors").strip(),
-            medicare_availability_path=source.get("MVI_MEDICARE_AVAILABILITY_PATH", "/api/appointments/availability").strip(),
+            medicare_base_url=source.get(
+                "MVI_MEDICARE_BASE_URL", "http://127.0.0.1:5000"
+            ).strip().rstrip("/"),
+            medicare_timeout_seconds=_parse_float(
+                source, "MVI_MEDICARE_TIMEOUT_SECONDS", 10.0
+            ),
+            medicare_appointments_path=source.get(
+                "MVI_MEDICARE_APPOINTMENTS_PATH", "/api/appointments"
+            ).strip(),
+            medicare_doctors_path=source.get(
+                "MVI_MEDICARE_DOCTORS_PATH", "/api/doctors"
+            ).strip(),
+            medicare_availability_path=source.get(
+                "MVI_MEDICARE_AVAILABILITY_PATH",
+                "/api/appointments/availability",
+            ).strip(),
             auth_enabled=_parse_bool(source, "MVI_AUTH_ENABLED", True),
             jwt_secret=source.get("MVI_JWT_SECRET", "").strip(),
-            jwt_issuer=_parse_optional_str(source, "MVI_JWT_ISSUER", None, lowercase=False),
-            jwt_audience=_parse_optional_str(source, "MVI_JWT_AUDIENCE", "medicare-pro-api", lowercase=False),
-            keycloak_jwks_uri=_parse_optional_str(source, "MVI_KEYCLOAK_JWKS_URI", None, lowercase=False),
+            jwt_issuer=_parse_optional_str(
+                source, "MVI_JWT_ISSUER", None, lowercase=False
+            ),
+            jwt_audience=_parse_optional_str(
+                source,
+                "MVI_JWT_AUDIENCE",
+                "medicare-pro-api",
+                lowercase=False,
+            ),
+            keycloak_jwks_uri=_parse_optional_str(
+                source, "MVI_KEYCLOAK_JWKS_URI", None, lowercase=False
+            ),
             log_level=source.get("MVI_LOG_LEVEL", "INFO").strip().upper(),
+            noise_suppression_enabled=_parse_bool(
+                source, "MVI_NOISE_SUPPRESSION", False
+            ),
+            api_host=source.get("MVI_API_HOST", "127.0.0.1").strip(),
+            api_port=_parse_int(source, "MVI_API_PORT", 8000),
+            cors_origins=_parse_cors_origins(
+                source, "MVI_CORS_ORIGINS", DEFAULT_CORS_ORIGINS
+            ),
+            session_idle_ttl_seconds=_parse_float(
+                source, "MVI_SESSION_IDLE_TTL_SECONDS", 1800.0
+            ),
+            speak_rate_limit_per_minute=_parse_int(
+                source, "MVI_SPEAK_RATE_LIMIT_PER_MINUTE", 30
+            ),
+            converse_rate_limit_per_minute=_parse_int(
+                source, "MVI_CONVERSE_RATE_LIMIT_PER_MINUTE", 60
+            ),
+            transcribe_rate_limit_per_minute=_parse_int(
+                source, "MVI_TRANSCRIBE_RATE_LIMIT_PER_MINUTE", 30
+            ),
         )
 
 

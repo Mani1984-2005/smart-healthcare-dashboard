@@ -1,6 +1,9 @@
 // tests/apiClient.test.js
 // Targeted verification test for apiClient.patch, request serialization, patient payload builder, and live backend proxy
-import { test, describe, beforeEach } from 'node:test';
+import http from 'node:http';
+import { pathToFileURL } from 'node:url';
+import path from 'node:path';
+import { test, describe, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { apiClient } from '../src/api/client.js';
 import { buildPatientPayload, fetchPatients } from '../src/api/patients.js';
@@ -226,8 +229,83 @@ describe('buildPatientPayload Suite', () => {
 });
 
 describe('Live Backend & Proxy Connectivity Suite', () => {
-  test('GET http://127.0.0.1:5000/api/health responds with service metadata and accurate database status', async () => {
-    const res = await fetch('http://127.0.0.1:5000/api/health');
+  let backendServer;
+  let proxyServer;
+  let backendBaseUrl;
+  let proxyBaseUrl;
+  let dbPool;
+  const savedEnv = {
+    NODE_ENV: process.env.NODE_ENV,
+    DB_MODE: process.env.DB_MODE,
+    PGLITE_DATA_DIR: process.env.PGLITE_DATA_DIR,
+    AUTH_ENABLED: process.env.AUTH_ENABLED,
+  };
+
+  before(async () => {
+    // Isolate test backend from production medicare_pro database.
+    process.env.NODE_ENV = 'test';
+    process.env.DB_MODE = 'pglite';
+    process.env.PGLITE_DATA_DIR = 'memory://';
+    process.env.AUTH_ENABLED = 'false';
+
+    const rootDir = process.cwd();
+    const toUrl = (rel) => pathToFileURL(path.join(rootDir, rel)).href;
+    const expressMod = await import(toUrl('backend/node_modules/express/index.js'));
+    const express = expressMod.default;
+    const healthRoutes = (await import(toUrl('backend/src/routes/health.routes.js'))).default;
+    const patientsRoutes = (await import(toUrl('backend/src/routes/patients.routes.js'))).default;
+    const { errorHandler } = await import(toUrl('backend/src/middleware/errorHandler.js'));
+    dbPool = (await import(toUrl('backend/src/config/db.js'))).default;
+
+    const app = express();
+    app.use(express.json());
+    app.use('/api/health', healthRoutes);
+    app.use('/api/patients', patientsRoutes);
+    app.use(errorHandler);
+
+    backendServer = await new Promise((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const backendPort = backendServer.address().port;
+    backendBaseUrl = `http://127.0.0.1:${backendPort}`;
+
+    // Ephemeral HTTP proxy mirroring Vite's /api -> backend proxy
+    proxyServer = http.createServer((req, res) => {
+      const proxyReq = http.request(
+        {
+          hostname: '127.0.0.1',
+          port: backendPort,
+          path: req.url,
+          method: req.method,
+          headers: req.headers,
+        },
+        (proxyRes) => {
+          res.writeHead(proxyRes.statusCode || 502, proxyRes.headers);
+          proxyRes.pipe(res, { end: true });
+        }
+      );
+      proxyReq.on('error', () => {
+        res.writeHead(502);
+        res.end('Bad Gateway');
+      });
+      req.pipe(proxyReq, { end: true });
+    });
+    await new Promise((resolve) => proxyServer.listen(0, '127.0.0.1', resolve));
+    proxyBaseUrl = `http://127.0.0.1:${proxyServer.address().port}`;
+  });
+
+  after(async () => {
+    if (proxyServer) await new Promise((r) => proxyServer.close(r));
+    if (backendServer) await new Promise((r) => backendServer.close(r));
+    if (dbPool) await dbPool.end().catch(() => {});
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+
+  test('GET /api/health responds with service metadata and accurate database status', async () => {
+    const res = await fetch(`${backendBaseUrl}/api/health`);
     assert.equal(res.status, 200, 'Health endpoint should return HTTP 200');
     const json = await res.json();
     assert.equal(json.success, true);
@@ -239,16 +317,16 @@ describe('Live Backend & Proxy Connectivity Suite', () => {
     );
   });
 
-  test('GET http://127.0.0.1:3000/api/health reaches backend via Vite dev proxy', async () => {
-    const res = await fetch('http://127.0.0.1:3000/api/health');
+  test('GET /api/health reaches backend via dev proxy', async () => {
+    const res = await fetch(`${proxyBaseUrl}/api/health`);
     assert.equal(res.status, 200, 'Proxied health endpoint should return HTTP 200');
     const json = await res.json();
     assert.equal(json.service, 'medicare-pro-backend');
     assert.ok(json.database === 'connected' || json.database === 'disconnected');
   });
 
-  test('POST http://127.0.0.1:3000/api/patients validates payload and returns 400 Bad Request on missing fields', async () => {
-    const res = await fetch('http://127.0.0.1:3000/api/patients', {
+  test('POST /api/patients validates payload and returns 400 Bad Request on missing fields', async () => {
+    const res = await fetch(`${proxyBaseUrl}/api/patients`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({}),
@@ -260,11 +338,11 @@ describe('Live Backend & Proxy Connectivity Suite', () => {
     assert.match(json.error.message, /fullName/);
   });
 
-  test('GET http://127.0.0.1:3000/api/patients succeeds when DB is connected or returns sanitized 503 when disconnected', async () => {
-    const healthRes = await fetch('http://127.0.0.1:3000/api/health');
+  test('GET /api/patients succeeds when DB is connected or returns sanitized 503 when disconnected', async () => {
+    const healthRes = await fetch(`${proxyBaseUrl}/api/health`);
     const health = await healthRes.json();
 
-    const getRes = await fetch('http://127.0.0.1:3000/api/patients?limit=50');
+    const getRes = await fetch(`${proxyBaseUrl}/api/patients?limit=50`);
     const getRaw = await getRes.text();
     const getJson = JSON.parse(getRaw);
 

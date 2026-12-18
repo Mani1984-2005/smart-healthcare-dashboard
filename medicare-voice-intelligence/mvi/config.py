@@ -180,6 +180,9 @@ class MVIConfig:
     converse_rate_limit_per_minute: int = 60
     transcribe_rate_limit_per_minute: int = 30
     state_db_path: Path | None = None
+    stt_preload_on_startup: bool = False
+    stt_max_concurrent: int = 4
+    stt_timeout_seconds: float = 30.0
 
     @property
     def is_production(self) -> bool:
@@ -260,6 +263,14 @@ class MVIConfig:
         if self.whisper_beam_size < 1:
             raise ConfigurationError(
                 f"whisper_beam_size must be >= 1, got {self.whisper_beam_size}."
+            )
+        if self.stt_max_concurrent < 1:
+            raise ConfigurationError(
+                f"stt_max_concurrent must be >= 1, got {self.stt_max_concurrent}."
+            )
+        if self.stt_timeout_seconds <= 0:
+            raise ConfigurationError(
+                f"stt_timeout_seconds must be > 0, got {self.stt_timeout_seconds}."
             )
         if not (-10 <= self.tts_rate <= 10):
             raise ConfigurationError(
@@ -389,6 +400,15 @@ class MVIConfig:
             ),
             whisper_local_files_only=_parse_bool(
                 source, "MVI_WHISPER_LOCAL_ONLY", True
+            ),
+            stt_preload_on_startup=_parse_bool(
+                source, "MVI_STT_PRELOAD", False
+            ),
+            stt_max_concurrent=_parse_int(
+                source, "MVI_STT_MAX_CONCURRENT", 4
+            ),
+            stt_timeout_seconds=_parse_float(
+                source, "MVI_STT_TIMEOUT_SECONDS", 30.0
             ),
             tts_enabled=_parse_bool(source, "MVI_TTS_ENABLED", True),
             tts_rate=_parse_int(source, "MVI_TTS_RATE", 0),

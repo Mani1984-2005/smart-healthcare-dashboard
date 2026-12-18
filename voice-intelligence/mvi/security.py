@@ -139,12 +139,21 @@ def _principal_from_payload(payload: dict[str, Any], auth_mode: str) -> AuthPrin
 
     patient_id_raw = payload.get("patient_id") or payload.get("patientId")
     patient_id = (
-        str(patient_id_raw)
-        if patient_id_raw is not None
-        else (subject if "patient" in roles else None)
+        str(patient_id_raw).strip()
+        if patient_id_raw is not None and str(patient_id_raw).strip()
+        else None
     )
-    tenant_id_raw = payload.get("tenant_id") or payload.get("tenantId")
-    tenant_id = str(tenant_id_raw) if tenant_id_raw is not None else None
+    tenant_id_raw = (
+        payload.get("hospital_id")
+        or payload.get("hospitalId")
+        or payload.get("tenant_id")
+        or payload.get("tenantId")
+    )
+    tenant_id = (
+        str(tenant_id_raw).strip()
+        if tenant_id_raw is not None and str(tenant_id_raw).strip()
+        else None
+    )
 
     return AuthPrincipal(
         subject=subject,
@@ -367,8 +376,12 @@ def authorize_patient_access(
         return requested_patient_id or principal.patient_id or principal.subject
 
     if "patient" in principal.roles:
-        own_id = principal.patient_id or principal.subject
-        if requested_patient_id and requested_patient_id != own_id:
+        own_id = str(principal.patient_id).strip() if principal.patient_id is not None else ""
+        if not own_id:
+            raise AuthorizationError(
+                "Forbidden: verified patient_id claim is required for patient access."
+            )
+        if requested_patient_id is not None and str(requested_patient_id).strip() != own_id:
             raise AuthorizationError(
                 "Forbidden: patients cannot access or modify another patient's records."
             )

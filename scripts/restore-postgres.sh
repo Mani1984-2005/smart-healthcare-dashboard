@@ -37,8 +37,9 @@ case "${INPUT_FILE}" in
     fi
     TEMP_DECRYPTED="$(mktemp /tmp/medicare-restore-XXXXXX.dump)"
     trap 'rm -f "${TEMP_DECRYPTED}"' EXIT
-    openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
-      -in "${INPUT_FILE}" -out "${TEMP_DECRYPTED}" -pass env:BACKUP_PASSPHRASE
+    SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+    node "${SCRIPT_DIR}/backup-crypto.mjs" decrypt \
+      --in "${INPUT_FILE}" --out "${TEMP_DECRYPTED}"
     WORK_FILE="${TEMP_DECRYPTED}"
     ;;
 esac

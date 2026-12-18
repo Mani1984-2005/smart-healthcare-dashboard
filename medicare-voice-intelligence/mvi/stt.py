@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import os
 import sys
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Union
@@ -14,12 +16,49 @@ from faster_whisper import WhisperModel
 
 from mvi.config import MVIConfig
 
+logger = logging.getLogger(__name__)
 
 _DLL_HANDLES: list[object] = []
+_SUPPORTED_AUDIO_SUFFIXES = {".wav", ".mp3", ".m4a", ".ogg", ".flac", ".webm", ".aac"}
+_GPU_ERROR_MARKERS = (
+    "cuda",
+    "cublas",
+    "cudnn",
+    "ctranslate2",
+    "out of memory",
+    "no kernel image",
+    "driver version",
+    "cannot load symbol",
+    "dll",
+    "gpu",
+    "nvrtc",
+)
 
 
 class STTError(RuntimeError):
     """Raised when speech-to-text initialization or transcription fails."""
+
+
+class InvalidAudioError(STTError):
+    """Raised when caller-supplied audio input is missing, empty, or malformed."""
+
+
+def _is_recoverable_gpu_error(exc: Exception) -> bool:
+    """Return True only for genuine CUDA/CTranslate2 device/runtime failures."""
+    if isinstance(
+        exc,
+        (
+            InvalidAudioError,
+            FileNotFoundError,
+            IsADirectoryError,
+            PermissionError,
+            ValueError,
+            TypeError,
+        ),
+    ):
+        return False
+    msg = str(exc).lower()
+    return any(marker in msg for marker in _GPU_ERROR_MARKERS)
 
 
 @dataclass(frozen=True)
@@ -109,38 +148,43 @@ def _compute_confidence(avg_logprobs: list[float], no_speech_probs: list[float])
 
 
 class STTService:
-    """Manages Faster-Whisper model loading, GPU->CPU fallback, and transcription."""
+    """Manages Faster-Whisper model loading, thread-safe GPU->CPU fallback, and transcription."""
 
     def __init__(self, config: MVIConfig) -> None:
         self.config = config
         self.model: WhisperModel | None = None
         self.device_used: str = config.whisper_device
         self.compute_type_used: str = config.whisper_compute_type
+        self._lifecycle_lock = threading.RLock()
 
     def load(self) -> None:
         """Load Whisper model on primary device, falling back to CPU on CUDA errors."""
-        if self.config.whisper_device != "cpu":
-            configure_cuda_dlls(self.config.venv_dir)
+        with self._lifecycle_lock:
+            if self.model is not None:
+                return
+            if self.config.whisper_device != "cpu":
+                configure_cuda_dlls(self.config.venv_dir)
 
-        try:
-            self.model = self._instantiate_model(
-                device=self.config.whisper_device,
-                compute_type=self.config.whisper_compute_type,
-            )
-            self.device_used = self.config.whisper_device
-            self.compute_type_used = self.config.whisper_compute_type
-        except Exception as primary_err:
-            if self.config.whisper_device == "cpu":
-                raise STTError(
-                    f"Failed to load Whisper model '{self.config.whisper_model_name}' on CPU: {primary_err}"
-                ) from primary_err
+            try:
+                self.model = self._instantiate_model(
+                    device=self.config.whisper_device,
+                    compute_type=self.config.whisper_compute_type,
+                )
+                self.device_used = self.config.whisper_device
+                self.compute_type_used = self.config.whisper_compute_type
+            except Exception as primary_err:
+                if self.config.whisper_device == "cpu" or not _is_recoverable_gpu_error(primary_err):
+                    raise STTError(
+                        f"Failed to load Whisper model '{self.config.whisper_model_name}': {type(primary_err).__name__}"
+                    ) from primary_err
 
-            print(
-                f"MVI Warning: GPU Whisper initialization failed ({primary_err}). "
-                f"Falling back to {self.config.whisper_fallback_device} "
-                f"({self.config.whisper_fallback_compute_type})..."
-            )
-            self._load_fallback(primary_err)
+                logger.warning(
+                    "GPU Whisper initialization failed (%s); falling back to %s (%s)",
+                    type(primary_err).__name__,
+                    self.config.whisper_fallback_device,
+                    self.config.whisper_fallback_compute_type,
+                )
+                self._load_fallback(primary_err)
 
     def _instantiate_model(self, device: str, compute_type: str) -> WhisperModel:
         return WhisperModel(
@@ -150,44 +194,82 @@ class STTService:
             local_files_only=self.config.whisper_local_files_only,
         )
 
-    def _load_fallback(self, cause: Exception) -> None:
-        try:
-            self.model = self._instantiate_model(
-                device=self.config.whisper_fallback_device,
-                compute_type=self.config.whisper_fallback_compute_type,
-            )
-            self.device_used = self.config.whisper_fallback_device
-            self.compute_type_used = self.config.whisper_fallback_compute_type
-        except Exception as fallback_err:
-            raise STTError(
-                f"Failed to load Whisper model on both primary ({cause}) "
-                f"and fallback ({fallback_err}) devices."
-            ) from fallback_err
+    def _load_fallback(self, cause: Exception, *, failed_model: WhisperModel | None = None) -> None:
+        with self._lifecycle_lock:
+            if (
+                failed_model is not None
+                and self.model is not None
+                and self.model is not failed_model
+                and self.device_used == self.config.whisper_fallback_device
+            ):
+                return
+            try:
+                self.model = self._instantiate_model(
+                    device=self.config.whisper_fallback_device,
+                    compute_type=self.config.whisper_fallback_compute_type,
+                )
+                self.device_used = self.config.whisper_fallback_device
+                self.compute_type_used = self.config.whisper_fallback_compute_type
+            except Exception as fallback_err:
+                raise STTError(
+                    f"Failed to load Whisper model on both primary ({type(cause).__name__}) "
+                    f"and fallback ({type(fallback_err).__name__}) devices."
+                ) from fallback_err
+
+    @staticmethod
+    def _validate_audio_input(audio: Union[np.ndarray, str, Path]) -> Union[np.ndarray, str]:
+        if isinstance(audio, (str, Path)):
+            path = Path(audio)
+            if not path.is_file():
+                raise InvalidAudioError(f"Audio file not found: {path.name}")
+            suffix = path.suffix.lower()
+            if suffix and suffix not in _SUPPORTED_AUDIO_SUFFIXES:
+                raise InvalidAudioError(f"Unsupported audio file extension: {suffix}")
+            if path.stat().st_size == 0:
+                raise InvalidAudioError("Audio file is empty.")
+            return str(path)
+        if isinstance(audio, np.ndarray):
+            if audio.size == 0:
+                raise InvalidAudioError("Audio array is empty.")
+            if audio.ndim not in (1, 2):
+                raise InvalidAudioError(f"Audio array must be 1D or 2D, got {audio.ndim}D.")
+            if not np.isfinite(audio).all():
+                raise InvalidAudioError("Audio array contains NaN or Inf values.")
+            return audio
+        raise InvalidAudioError(f"Unsupported audio input type: {type(audio).__name__}")
 
     def transcribe(
         self, audio: Union[np.ndarray, str, Path]
     ) -> TranscriptionResult:
-        """Transcribe audio array or file path with automatic language detection and CPU fallback."""
-        if self.model is None:
-            self.load()
+        """Transcribe audio array or file path with thread-safe GPU->CPU fallback."""
+        target = self._validate_audio_input(audio)
 
-        assert self.model is not None
-        target: Union[np.ndarray, str] = (
-            str(audio) if isinstance(audio, Path) else audio
-        )
+        with self._lifecycle_lock:
+            if self.model is None:
+                self.load()
+            model = self.model
+            device_snapshot = self.device_used
 
+        assert model is not None
         try:
-            return self._run_transcribe(self.model, target)
+            return self._run_transcribe(model, target)
+        except InvalidAudioError:
+            raise
         except Exception as err:
-            if self.device_used != "cpu":
-                print(
-                    f"MVI Warning: GPU inference failed ({err}). "
-                    f"Switching to {self.config.whisper_fallback_device}..."
+            if device_snapshot != "cpu" and _is_recoverable_gpu_error(err):
+                logger.warning(
+                    "GPU inference failed (%s); switching STTService to %s",
+                    type(err).__name__,
+                    self.config.whisper_fallback_device,
                 )
-                self._load_fallback(err)
-                assert self.model is not None
-                return self._run_transcribe(self.model, target)
-            raise STTError(f"Transcription failed: {err}") from err
+                self._load_fallback(err, failed_model=model)
+                with self._lifecycle_lock:
+                    fallback_model = self.model
+                assert fallback_model is not None
+                return self._run_transcribe(fallback_model, target)
+            if isinstance(err, (FileNotFoundError, ValueError, EOFError)):
+                raise InvalidAudioError(f"Invalid or unreadable audio input: {type(err).__name__}") from err
+            raise STTError(f"Transcription failed: {type(err).__name__}") from err
 
     def _run_transcribe(
         self,

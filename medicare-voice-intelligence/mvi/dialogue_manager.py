@@ -23,6 +23,7 @@ from mvi.medicare_client import (
     MediCareConflictError,
     MediCareConnectionError,
     MediCareNotFoundError,
+    normalize_appointment_time,
 )
 from mvi.security import AuthPrincipal, AuthorizationError, authorize_patient_access
 
@@ -95,6 +96,7 @@ class DialogueManager:
     def __init__(self) -> None:
         self.state = ConversationState()
         self._candidate_doctors: list[dict[str, Any]] = []
+        self._pending_reschedule_op: dict[str, str] | None = None
 
     def to_state_dict(self) -> dict[str, Any]:
         """Serialize operational dialogue state without raw transcript history."""
@@ -105,6 +107,11 @@ class DialogueManager:
             "slots": dict(self.state.slots),
             "awaiting_confirmation": bool(self.state.awaiting_confirmation),
             "candidate_doctors": [dict(d) for d in self._candidate_doctors],
+            "pending_reschedule_op": (
+                dict(self._pending_reschedule_op)
+                if self._pending_reschedule_op is not None
+                else None
+            ),
         }
 
     @classmethod
@@ -130,6 +137,13 @@ class DialogueManager:
         candidates = payload.get("candidate_doctors", [])
         if not isinstance(candidates, list) or not all(isinstance(d, dict) for d in candidates):
             raise ValueError("Dialogue state 'candidate_doctors' must be a list of mappings.")
+        pending_op = payload.get("pending_reschedule_op")
+        if pending_op is not None:
+            required_keys = ("appointment_id", "date", "time", "idempotency_key")
+            if not isinstance(pending_op, dict) or not all(
+                isinstance(pending_op.get(k), str) and pending_op.get(k) for k in required_keys
+            ):
+                raise ValueError("Dialogue state 'pending_reschedule_op' must be a valid mapping or None.")
 
         manager = cls()
         manager.state = ConversationState(
@@ -140,6 +154,7 @@ class DialogueManager:
             history=[],
         )
         manager._candidate_doctors = [dict(d) for d in candidates]
+        manager._pending_reschedule_op = dict(pending_op) if pending_op is not None else None
         return manager
 
     def process_turn(
@@ -597,6 +612,8 @@ class DialogueManager:
                 client=client,
             )
         except MediCareBackendError as err:
+            if turn.intent == "reschedule_appointment" and not isinstance(err, MediCareConnectionError):
+                self._pending_reschedule_op = None
             return self._reply(turn.intent, self._format_backend_error(err), turn.entities)
 
     async def _resolve_booking_doctor_id(
@@ -786,12 +803,33 @@ class DialogueManager:
                     "An appointment ID is required to reschedule via MediCare Pro.",
                     entities,
                 )
+            new_date = str(entities["date"])
+            canonical_time = normalize_appointment_time(str(entities["time"]))
+            pending = self._pending_reschedule_op
+            if (
+                isinstance(pending, dict)
+                and pending.get("appointment_id") == appt_id
+                and pending.get("date") == new_date
+                and pending.get("time") == canonical_time
+                and pending.get("idempotency_key")
+            ):
+                op_key = str(pending["idempotency_key"])
+            else:
+                op_key = MediCareClient.build_reschedule_idempotency_key()
+                self._pending_reschedule_op = {
+                    "appointment_id": appt_id,
+                    "date": new_date,
+                    "time": canonical_time,
+                    "idempotency_key": op_key,
+                }
             await client.reschedule_appointment(
                 appointment_id=appt_id,
-                new_date=str(entities["date"]),
-                new_time=str(entities["time"]),
+                new_date=new_date,
+                new_time=canonical_time,
                 token=bearer_token,
+                idempotency_key=op_key,
             )
+            self._pending_reschedule_op = None
             return self._reply(
                 intent,
                 f"Appointment {appt_id} has been rescheduled to {entities['date']} at {entities['time']}.",
