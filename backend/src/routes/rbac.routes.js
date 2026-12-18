@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { authenticate } from '../middleware/auth.js';
 import { requireRole } from '../middleware/authorize.js';
+import { validateUuidParam } from '../middleware/validate.js';
 import { ROLES } from '../config/roles.js';
 import {
   whoAmI,
@@ -19,8 +20,8 @@ router.post('/dev-token', issueDevToken); // dev-only; blocked in production
 router.get('/me', authenticate, whoAmI);
 router.post('/logout', authenticate, logout);
 router.get('/roles', authenticate, requireRole(...ADMIN_ROLES), listRoles);
-router.get('/users/:userId/roles', authenticate, requireRole(...ADMIN_ROLES), listUserRoles);
-router.post('/users/:userId/roles', authenticate, requireRole(...ADMIN_ROLES), assignRole);
-router.delete('/users/:userId/roles/:roleName', authenticate, requireRole(...ADMIN_ROLES), revokeRole);
+router.get('/users/:userId/roles', authenticate, requireRole(...ADMIN_ROLES), validateUuidParam('userId'), listUserRoles);
+router.post('/users/:userId/roles', authenticate, requireRole(...ADMIN_ROLES), validateUuidParam('userId'), assignRole);
+router.delete('/users/:userId/roles/:roleName', authenticate, requireRole(...ADMIN_ROLES), validateUuidParam('userId'), revokeRole);
 
 export default router;

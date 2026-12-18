@@ -21,8 +21,10 @@ export async function recordAudit({
        VALUES ($1, $2, $3, $4, $5, $6)`,
       [userId, prescriptionId, action, JSON.stringify(details), ipAddress, userAgent]
     );
+    return true;
   } catch (err) {
     logger.error('Failed to record audit log', { action, error: err.message });
+    return false;
   }
 }
 

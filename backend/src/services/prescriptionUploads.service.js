@@ -129,8 +129,8 @@ export async function insertUpload(client, fields) {
     `INSERT INTO prescription_uploads
        (original_filename, stored_filename, file_path, file_size_bytes,
         mime_type, upload_source, checksum_sha256,
-        image_width, image_height, patient_id, doctor_id, status)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'uploaded')
+        image_width, image_height, patient_id, doctor_id, hospital_id, status)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'uploaded')
      RETURNING *`,
     [
       fields.originalFilename,
@@ -144,6 +144,7 @@ export async function insertUpload(client, fields) {
       fields.imageHeight ?? null,
       fields.patientId ?? null,
       fields.doctorId ?? null,
+      fields.hospitalId ?? null,
     ]
   );
   return result.rows[0];
@@ -386,6 +387,9 @@ export async function listUploads({
   uploadSource = null,
   filenameQuery = null,
   includeDeleted = false,
+  hospitalId = null,
+  isPlatformAdmin = false,
+  strictTenantIsolation = false,
 }) {
   const where = [];
   const values = [];
@@ -400,6 +404,14 @@ export async function listUploads({
   if (filenameQuery) {
     const escaped = filenameQuery.replace(/[\\%_]/g, (m) => `\\${m}`);
     push('original_filename ILIKE ?', `%${escaped}%`);
+  }
+  if (!isPlatformAdmin && hospitalId) {
+    if (strictTenantIsolation) {
+      push('hospital_id = ?', hospitalId);
+    } else {
+      values.push(hospitalId);
+      where.push(`(hospital_id = $${values.length} OR hospital_id IS NULL)`);
+    }
   }
 
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';

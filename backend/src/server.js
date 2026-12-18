@@ -3,8 +3,16 @@ import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
 import compression from 'compression';
-import rateLimit from 'express-rate-limit';
 import path from 'path';
+
+import {
+  apiLimiter,
+  authLimiter,
+  biometricVerifyLimiter,
+  uploadLimiter,
+  exportLimiter,
+  searchLimiter,
+} from './middleware/rateLimiters.js';
 
 import { env, validateProductionConfig } from './config/env.js';
 import pool, { checkDbConnection } from './config/db.js';
@@ -48,12 +56,32 @@ app.use(requestContextMiddleware);
 app.use(
   helmet({
     crossOriginResourcePolicy: false,
+    frameguard: { action: 'deny' },
+    referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'none'"],
+        frameAncestors: ["'none'"],
+      },
+    },
     hsts: env.isProd ? { maxAge: 31536000, includeSubDomains: true } : false,
   })
 );
+app.use((req, res, next) => {
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  next();
+});
+const allowedOrigins = new Set(
+  (Array.isArray(env.clientOrigin) ? env.clientOrigin : [env.clientOrigin]).filter(Boolean)
+);
 app.use(
   cors({
-    origin: env.clientOrigin,
+    origin: (origin, callback) => {
+      if (!origin || allowedOrigins.has(origin)) {
+        return callback(null, true);
+      }
+      return callback(null, false);
+    },
     credentials: true,
     exposedHeaders: ['X-Request-Id', 'Content-Disposition'],
   })
@@ -64,42 +92,15 @@ app.use(express.urlencoded({ extended: true, limit: '2mb' }));
 app.use(morgan(env.isProd ? 'combined' : 'dev'));
 
 // Tiered rate limiting on the API surface (enterprise hardening)
-const apiLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  limit: 300,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: {
-    success: false,
-    error: { code: 'RATE_LIMIT_EXCEEDED', message: 'Too many requests. Please retry later.' },
-  },
-});
-
-const authLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  limit: 40,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: {
-    success: false,
-    error: { code: 'RATE_LIMIT_EXCEEDED', message: 'Too many authentication attempts. Please retry later.' },
-  },
-});
-
-const biometricVerifyLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  limit: 10,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: {
-    success: false,
-    error: { code: 'RATE_LIMIT_EXCEEDED', message: 'Too many biometric verification attempts. Please retry later.' },
-  },
-});
-
 app.use('/api', apiLimiter);
 app.use('/api/auth', authLimiter);
 app.use('/api/biometric/auth/verify', biometricVerifyLimiter);
+app.use('/api/search', searchLimiter);
+app.use('/api/patients/export', exportLimiter);
+app.use('/api/prescriptions/export', exportLimiter);
+app.use('/api/prescription-uploads/export', exportLimiter);
+app.post('/api/prescription-uploads', uploadLimiter);
+app.post('/api/prescriptions/upload', uploadLimiter);
 
 // Uploaded files are NEVER served statically over a public /uploads path.
 // Access to prescription documents is enforced via authenticated API endpoints:
@@ -159,7 +160,7 @@ async function start() {
   }
   if (!prodValidation.ok) {
     prodValidation.errors.forEach((e) => logger.error(`Production config error: ${e}`));
-    logger.warn('Production security checks reported missing mandatory configuration — protected endpoints will fail closed.');
+    throw new Error(`Invalid production configuration: ${prodValidation.errors.join(' ')}`);
   }
 
   try {
@@ -170,6 +171,10 @@ async function start() {
   }
 
   httpServer = app.listen(env.port, () => {
+    const reqTimeout = Number(process.env.REQUEST_TIMEOUT_MS || 30000);
+    if (Number.isFinite(reqTimeout) && reqTimeout > 0) {
+      httpServer.requestTimeout = reqTimeout;
+    }
     logger.info(`🚀 Medicare Pro API listening on port ${env.port} [${env.nodeEnv}]`);
     logger.info(`   Legacy upload storage (private, API-gated): ${path.relative(process.cwd(), UPLOAD_ROOT_DIR)}`);
   });
@@ -199,7 +204,10 @@ async function gracefulShutdown(signal) {
   }
 }
 
-start();
+start().catch((err) => {
+  logger.error('Server startup failed', { error: err.message });
+  process.exit(1);
+});
 
 process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
 process.on('SIGINT', () => gracefulShutdown('SIGINT'));

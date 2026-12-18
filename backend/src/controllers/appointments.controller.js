@@ -74,15 +74,19 @@ export const bookAppointment = asyncHandler(async (req, res) => {
     actorUserId: actor.id,
   });
 
-  await recordAudit({
-    action: 'APPOINTMENT_BOOKED',
-    details: { appointmentId: result.appointment.id, idempotentReplay: result.idempotentReplay },
-    ...auditContextFromRequest(req),
-  });
+  let auditOk = true;
+  if (!result.idempotentReplay) {
+    auditOk = await recordAudit({
+      action: 'APPOINTMENT_BOOKED',
+      details: { appointmentId: result.appointment.id, idempotentReplay: false },
+      ...auditContextFromRequest(req),
+    });
+  }
 
   res.status(result.idempotentReplay ? 200 : 201).json({
     success: true,
     idempotentReplay: result.idempotentReplay,
+    ...(auditOk === false ? { auditWarning: 'Audit log persistence failed.' } : {}),
     data: result.appointment,
   });
 });
@@ -109,35 +113,62 @@ export const getAppointment = asyncHandler(async (req, res) => {
 
 export const cancelAppointment = asyncHandler(async (req, res) => {
   const actor = actorFromRequest(req);
-  const rawReason = req.body?.reason ?? req.query?.reason;
-  const reason = rawReason ? String(rawReason).trim().slice(0, 500) : null;
+  const bodyReason = req.body?.reason;
+  const queryReason = req.query?.reason;
+  for (const candidate of [bodyReason, queryReason]) {
+    if (candidate !== undefined && candidate !== null && typeof candidate !== 'string') {
+      throw AppError.badRequest('Cancellation "reason" must be a string.');
+    }
+  }
+  const cleanBody = typeof bodyReason === 'string' ? bodyReason.trim() : '';
+  const cleanQuery = typeof queryReason === 'string' ? queryReason.trim() : '';
+  // Precedence: explicit non-empty body reason overrides query parameter reason.
+  const reason = cleanBody || cleanQuery || null;
+  if (reason && reason.length > 500) {
+    throw AppError.badRequest('Cancellation "reason" must be 500 characters or fewer.');
+  }
   const data = await appointmentsService.cancelAppointment({
     tenantId: actor.tenantId,
     appointmentId: req.params.id,
     reason,
     actor,
   });
-  await recordAudit({
+  const auditOk = await recordAudit({
     action: 'APPOINTMENT_CANCELLED',
     details: { appointmentId: data.id, ...(reason ? { reason } : {}) },
     ...auditContextFromRequest(req),
   });
-  res.json({ success: true, cancelled: true, data });
+  res.json({
+    success: true,
+    cancelled: true,
+    data,
+    ...(auditOk === false ? { auditWarning: 'Audit log persistence failed.' } : {}),
+  });
 });
 
 export const rescheduleAppointment = asyncHandler(async (req, res) => {
   const actor = actorFromRequest(req);
+  const idempotencyKey = req.headers['idempotency-key'] ? String(req.headers['idempotency-key']).trim() : null;
   const data = await appointmentsService.rescheduleAppointment({
     tenantId: actor.tenantId,
     appointmentId: req.params.id,
     date: req.body?.date,
     time: req.body?.time,
+    idempotencyKey,
     actor,
   });
-  await recordAudit({
-    action: 'APPOINTMENT_RESCHEDULED',
-    details: { appointmentId: data.id },
-    ...auditContextFromRequest(req),
+  let auditOk = true;
+  if (!data?.idempotentReplay) {
+    auditOk = await recordAudit({
+      action: 'APPOINTMENT_RESCHEDULED',
+      details: { appointmentId: data.id, idempotentReplay: false },
+      ...auditContextFromRequest(req),
+    });
+  }
+  res.json({
+    success: true,
+    idempotentReplay: Boolean(data?.idempotentReplay),
+    ...(auditOk === false ? { auditWarning: 'Audit log persistence failed.' } : {}),
+    data,
   });
-  res.json({ success: true, data });
 });

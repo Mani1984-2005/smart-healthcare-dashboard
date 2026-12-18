@@ -12,6 +12,7 @@ import http from 'http';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import sharp from 'sharp';
 
 const FIXTURES = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -40,12 +41,19 @@ let ready = false;
 const state = { pngId: null, jpgId: null, pdfId: null, deletedId: null, failedId: null };
 const createdIds = [];
 
+let testPrivateDir;
+let testPublicDir;
+
 before(async () => {
   // Environment must be arranged BEFORE importing app modules.
-  process.env.NODE_ENV = process.env.NODE_ENV || 'development';
+  process.env.NODE_ENV = process.env.NODE_ENV || 'test';
   process.env.OCR_ENGINE = 'paddleocr';
   process.env.OCR_FALLBACK_TO_TESSERACT = 'false';
   process.env.PADDLEOCR_API_TOKEN = FAKE_TOKEN;
+  testPrivateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'medicare-http-priv-'));
+  testPublicDir = fs.mkdtempSync(path.join(os.tmpdir(), 'medicare-http-pub-'));
+  process.env.PRIVATE_STORAGE_DIR = testPrivateDir;
+  process.env.UPLOAD_DIR = testPublicDir;
 
   // Fake PaddleOCR endpoint.
   fakePaddle = http.createServer((req, res) => {
@@ -133,6 +141,8 @@ after(async () => {
   }
 
   if (pool) await pool.end().catch(() => {});
+  if (testPrivateDir) fs.rmSync(testPrivateDir, { recursive: true, force: true });
+  if (testPublicDir) fs.rmSync(testPublicDir, { recursive: true, force: true });
 });
 
 function skipUnlessDb(t) {
@@ -367,12 +377,22 @@ describe('Image upload pipeline', () => {
   test('PaddleOCR failure records status ocr_failed without destroying the upload', async (t) => {
     if (skipUnlessDb(t)) return;
 
+    // Generate a distinct valid PNG so this test does not collide with the
+    // synthetic_prescription.png checksum uploaded in the earlier test.
+    const distinctPng = await sharp({
+      create: { width: 120, height: 60, channels: 3, background: { r: 245, g: 245, b: 250 } },
+    })
+      .png()
+      .toBuffer();
+
     paddleMode = 'fail';
     try {
-      const { status, body } = await postUpload(
-        path.join(FIXTURES, 'synthetic_prescription.png'),
-        { mimeType: 'image/png', source: 'image' }
-      );
+      const { status, body } = await postUpload(null, {
+        fileName: 'synthetic_ocr_fail.png',
+        mimeType: 'image/png',
+        source: 'image',
+        rawBody: distinctPng,
+      });
 
       assert.equal(status, 201, JSON.stringify(body));
       const data = body.data;

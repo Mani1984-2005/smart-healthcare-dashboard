@@ -1,6 +1,22 @@
 import { AppError } from '../utils/AppError.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const POS_INT_RE = /^[1-9]\d*$/;
+const SAFE_TEXT_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+
+export function validateEntityIdParam(paramName, { allowUuid = true, allowInt = true, allowText = false } = {}) {
+  return (req, res, next) => {
+    const value = String(req.params[paramName] ?? '').trim();
+    const ok =
+      (allowUuid && UUID_RE.test(value)) ||
+      (allowInt && POS_INT_RE.test(value)) ||
+      (allowText && SAFE_TEXT_ID_RE.test(value));
+    if (!value || !ok) {
+      return next(AppError.badRequest(`Invalid "${paramName}" identifier.`));
+    }
+    next();
+  };
+}
 
 export function validateUploadRequest(req, res, next) {
   if (!req.file) {

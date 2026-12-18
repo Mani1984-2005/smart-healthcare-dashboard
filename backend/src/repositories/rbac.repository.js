@@ -1,8 +1,35 @@
 import pool from '../config/db.js';
 
+export async function findUserById(userId, client = pool) {
+  const { rows } = await client.query(`SELECT * FROM users WHERE id = $1`, [userId]);
+  return rows[0] || null;
+}
+
 export async function findUserBySubject(subject, client = pool) {
   const { rows } = await client.query(`SELECT * FROM users WHERE keycloak_subject_id = $1`, [subject]);
   return rows[0] || null;
+}
+
+export async function findUserWithRolesBySubject(subject, client = pool) {
+  const { rows } = await client.query(
+    `SELECT u.*,
+            COALESCE(
+              ARRAY_AGG(DISTINCT r.name ORDER BY r.name) FILTER (WHERE r.name IS NOT NULL),
+              ARRAY[]::text[]
+            ) AS role_names
+     FROM users u
+     LEFT JOIN user_roles ur ON ur.user_id = u.id
+     LEFT JOIN roles r ON r.id = ur.role_id
+     WHERE u.keycloak_subject_id = $1
+     GROUP BY u.id`,
+    [subject]
+  );
+  if (!rows[0]) return null;
+  const { role_names: roleNames, ...user } = rows[0];
+  return {
+    user,
+    roles: Array.isArray(roleNames) ? roleNames : [],
+  };
 }
 
 export async function findUserByEmail(email, client = pool) {

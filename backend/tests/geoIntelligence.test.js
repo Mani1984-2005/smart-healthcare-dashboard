@@ -11,26 +11,30 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import express from 'express';
 
-import {
+// Deterministic cache TTL for tests before importing app modules (prevents empty
+// GEO_CACHE_TTL_MS in root .env from disabling the in-memory cache).
+process.env.GEO_CACHE_TTL_MS = '60000';
+
+const {
   haversineDistanceKm,
   validateCoordinates,
   validateRadiusKm,
   filterAndSortByRadius,
   buildRadiusGeoJson,
-} from '../src/services/geoDistance.service.js';
-import {
+} = await import('../src/services/geoDistance.service.js');
+const {
   normalizeOsmElement,
   deduplicateFacilities,
   fetchFacilitiesAround,
   setGeoFetchImplementation,
   clearGeoFacilitiesCache,
-} from '../src/services/geoFacilities.service.js';
-import {
+} = await import('../src/services/geoFacilities.service.js');
+const {
   computeAccessibilityMetrics,
   buildSpatialDensityPayload,
-} from '../src/services/geoAccessibility.service.js';
-import geoRoutes from '../src/routes/geo.routes.js';
-import { errorHandler } from '../src/middleware/errorHandler.js';
+} = await import('../src/services/geoAccessibility.service.js');
+const geoRoutes = (await import('../src/routes/geo.routes.js')).default;
+const { errorHandler } = await import('../src/middleware/errorHandler.js');
 
 const SAMPLE_OSM_RESPONSE = {
   elements: [

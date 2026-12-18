@@ -10,6 +10,7 @@ import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -20,9 +21,19 @@ const FIXTURES = path.join(
 
 const originalHost = process.env.PGHOST;
 const originalPort = process.env.PGPORT;
+const originalDbMode = process.env.DB_MODE;
+const originalPgDb = process.env.PGDATABASE;
+const originalPgPassword = process.env.PGPASSWORD;
 
+process.env.DB_MODE = 'postgres';
 process.env.PGHOST = '127.0.0.1';
 process.env.PGPORT = '1'; // unreachable — connection refused
+process.env.PGDATABASE = 'medicare_pro_unreachable_test';
+process.env.PGPASSWORD = 'test-only-password';
+const testPrivateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'medicare-dbfail-priv-'));
+const testPublicDir = fs.mkdtempSync(path.join(os.tmpdir(), 'medicare-dbfail-pub-'));
+process.env.PRIVATE_STORAGE_DIR = testPrivateDir;
+process.env.UPLOAD_DIR = testPublicDir;
 
 let router;
 let errorHandler;
@@ -48,7 +59,15 @@ before(async () => {
 after(async () => {
   process.env.PGHOST = originalHost;
   process.env.PGPORT = originalPort;
+  if (originalDbMode === undefined) delete process.env.DB_MODE;
+  else process.env.DB_MODE = originalDbMode;
+  if (originalPgDb === undefined) delete process.env.PGDATABASE;
+  else process.env.PGDATABASE = originalPgDb;
+  if (originalPgPassword === undefined) delete process.env.PGPASSWORD;
+  else process.env.PGPASSWORD = originalPgPassword;
   if (server) await new Promise((r) => server.close(r));
+  fs.rmSync(testPrivateDir, { recursive: true, force: true });
+  fs.rmSync(testPublicDir, { recursive: true, force: true });
 });
 
 describe('Database failure handling', () => {

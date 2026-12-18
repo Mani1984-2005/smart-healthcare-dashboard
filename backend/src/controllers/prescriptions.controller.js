@@ -24,7 +24,7 @@ import {
   auditContextFromRequest,
 } from '../services/audit.service.js';
 import { sniffFileContent } from '../services/privateStorage.service.js';
-import { assertTenantOwnership } from '../services/tenantGuard.service.js';
+import { assertTenantOwnership, resolveTenantListContext } from '../services/tenantGuard.service.js';
 import {
   MAX_EXPORT_RECORDS,
   resolveExportFormat,
@@ -49,6 +49,35 @@ const PRESCRIPTION_EXPORT_COLUMNS = [
 ];
 
 const SYSTEM_USER_ID = '00000000-0000-0000-0000-000000000001';
+const STAFF_ROLES = new Set([
+  'platform_admin',
+  'hospital_admin',
+  'admin',
+  'doctor',
+  'nurse',
+  'pharmacist',
+  'lab_technician',
+  'radiologist',
+  'billing_clerk',
+  'billing_staff',
+  'receptionist',
+  'auditor',
+  'system',
+]);
+
+function isPatientScopedCaller(req) {
+  const roles = req?.roles;
+  if (!Array.isArray(roles) || roles.length === 0) return true;
+  return !roles.some((r) => STAFF_ROLES.has(String(r).toLowerCase()));
+}
+
+function requireVerifiedPatientId(req) {
+  const pid = req?.user?.patientId ?? req?.user?.patient_id ?? null;
+  if (pid === null || pid === undefined || String(pid).trim() === '') {
+    throw new AppError('Forbidden: verified patient identity is required.', 403, 'FORBIDDEN');
+  }
+  return String(pid).trim();
+}
 
 /**
  * POST /api/prescriptions/upload
@@ -75,11 +104,18 @@ export const uploadPrescription = asyncHandler(async (req, res) => {
   const actorUserId = req.user?.id || SYSTEM_USER_ID;
 
   // 1. Persist the initial uploaded record.
+  const { hospitalId, platformAdmin } = resolveTenantListContext(req);
+  const effectiveHospitalId = hospitalId
+    ? hospitalId
+    : platformAdmin
+    ? req.body?.hospitalId || req.body?.hospital_id || null
+    : null;
+
   const insertResult = await pool.query(
     `INSERT INTO prescriptions
       (user_id, original_filename, stored_filename, file_path, file_size_bytes,
-       mime_type, upload_source, checksum_sha256, status)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'uploaded')
+       mime_type, upload_source, checksum_sha256, status, hospital_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'uploaded', $9)
      RETURNING *`,
     [
       actorUserId,
@@ -90,6 +126,7 @@ export const uploadPrescription = asyncHandler(async (req, res) => {
       file.mimetype,
       uploadSource,
       checksum,
+      effectiveHospitalId,
     ]
   );
 
@@ -247,16 +284,36 @@ export const uploadPrescription = asyncHandler(async (req, res) => {
  */
 export const listPrescriptions = asyncHandler(async (req, res) => {
   const { page, limit, offset } = req.pagination;
+  const { hospitalId, platformAdmin, strictMode } = resolveTenantListContext(req);
+
+  const conditions = [];
+  const params = [];
+  if (isPatientScopedCaller(req)) {
+    const verifiedPatientId = requireVerifiedPatientId(req);
+    params.push(verifiedPatientId);
+    conditions.push(`patient_id = $${params.length}`);
+  }
+  if (!platformAdmin && hospitalId) {
+    params.push(hospitalId);
+    conditions.push(
+      strictMode
+        ? `hospital_id = $${params.length}`
+        : `(hospital_id = $${params.length} OR hospital_id IS NULL)`
+    );
+  }
+  const whereSql = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
 
   const [rows, count] = await Promise.all([
     pool.query(
       `SELECT * FROM prescriptions
+       ${whereSql}
        ORDER BY created_at DESC
-       LIMIT $1 OFFSET $2`,
-      [limit, offset]
+       LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      [...params, limit, offset]
     ),
     pool.query(
-      `SELECT COUNT(*)::int AS total FROM prescriptions`
+      `SELECT COUNT(*)::int AS total FROM prescriptions ${whereSql}`,
+      params
     ),
   ]);
 
@@ -283,11 +340,31 @@ export const listPrescriptions = asyncHandler(async (req, res) => {
  */
 export const exportPrescriptions = asyncHandler(async (req, res) => {
   const format = resolveExportFormat(req.query.format || 'csv');
+  const { hospitalId, platformAdmin, strictMode } = resolveTenantListContext(req);
+
+  const conditions = [];
+  const params = [];
+  if (isPatientScopedCaller(req)) {
+    const verifiedPatientId = requireVerifiedPatientId(req);
+    params.push(verifiedPatientId);
+    conditions.push(`patient_id = $${params.length}`);
+  }
+  if (!platformAdmin && hospitalId) {
+    params.push(hospitalId);
+    conditions.push(
+      strictMode
+        ? `hospital_id = $${params.length}`
+        : `(hospital_id = $${params.length} OR hospital_id IS NULL)`
+    );
+  }
+  const whereSql = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+
   const rows = await pool.query(
     `SELECT * FROM prescriptions
+     ${whereSql}
      ORDER BY created_at DESC
-     LIMIT $1`,
-    [MAX_EXPORT_RECORDS]
+     LIMIT $${params.length + 1}`,
+    [...params, MAX_EXPORT_RECORDS]
   );
 
   const records = rows.rows.map(serializePrescription);
@@ -320,13 +397,20 @@ export const exportPrescriptions = asyncHandler(async (req, res) => {
  */
 export const getPrescription = asyncHandler(async (req, res) => {
   const { id } = req.params;
+  const patientScoped = isPatientScopedCaller(req);
+  const verifiedPatientId = patientScoped ? requireVerifiedPatientId(req) : null;
 
   const result = await pool.query(
     `SELECT * FROM prescriptions WHERE id = $1`,
     [id]
   );
 
-  if (result.rows.length === 0) {
+  if (patientScoped) {
+    const row = result.rows[0];
+    if (!row || row.patient_id === null || row.patient_id === undefined || String(row.patient_id) !== verifiedPatientId) {
+      throw new AppError('Forbidden: you are not authorized to access this prescription.', 403, 'FORBIDDEN');
+    }
+  } else if (result.rows.length === 0) {
     throw AppError.notFound('Prescription not found');
   }
   assertTenantOwnership(req, result.rows[0], 'prescription record');
@@ -394,9 +478,16 @@ export const deletePrescription = asyncHandler(async (req, res) => {
  */
 export const getPrescriptionAuditTrail = asyncHandler(async (req, res) => {
   const { id } = req.params;
+  const patientScoped = isPatientScopedCaller(req);
+  const verifiedPatientId = patientScoped ? requireVerifiedPatientId(req) : null;
 
-  const existing = await pool.query(`SELECT id, hospital_id FROM prescriptions WHERE id = $1`, [id]);
-  if (existing.rows.length === 0) {
+  const existing = await pool.query(`SELECT id, patient_id, hospital_id FROM prescriptions WHERE id = $1`, [id]);
+  if (patientScoped) {
+    const row = existing.rows[0];
+    if (!row || row.patient_id === null || row.patient_id === undefined || String(row.patient_id) !== verifiedPatientId) {
+      throw new AppError('Forbidden: you are not authorized to access this prescription audit trail.', 403, 'FORBIDDEN');
+    }
+  } else if (existing.rows.length === 0) {
     throw AppError.notFound('Prescription not found');
   }
   assertTenantOwnership(req, existing.rows[0], 'prescription audit trail');
@@ -422,9 +513,16 @@ export const getPrescriptionAuditTrail = asyncHandler(async (req, res) => {
  */
 export const getPrescriptionDocument = asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const result = await pool.query(`SELECT * FROM prescriptions WHERE id = $1`, [id]);
+  const patientScoped = isPatientScopedCaller(req);
+  const verifiedPatientId = patientScoped ? requireVerifiedPatientId(req) : null;
 
-  if (result.rows.length === 0) {
+  const result = await pool.query(`SELECT * FROM prescriptions WHERE id = $1`, [id]);
+  if (patientScoped) {
+    const row = result.rows[0];
+    if (!row || row.patient_id === null || row.patient_id === undefined || String(row.patient_id) !== verifiedPatientId) {
+      throw new AppError('Forbidden: you are not authorized to access this prescription document.', 403, 'FORBIDDEN');
+    }
+  } else if (result.rows.length === 0) {
     throw AppError.notFound('Prescription not found');
   }
 

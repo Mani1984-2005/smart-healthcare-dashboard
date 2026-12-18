@@ -20,7 +20,7 @@
 //  - AUTH_ENABLED=false + non-production -> controlled development-only
 //                          mode, clearly labelled on every audit entry.
 
-import { authEnv } from '../config/authEnv.js';
+import { authEnv, isProductionEnv } from '../config/authEnv.js';
 import { authenticate } from './auth.js';
 import { AppError } from '../utils/AppError.js';
 import { logger } from '../utils/logger.js';
@@ -44,7 +44,7 @@ export function ocrAccess(req, res, next) {
     });
   }
 
-  if (isProduction()) {
+  if (isProductionEnv()) {
     return next(
       new AppError(
         'Prescription OCR access is disabled: no verified authentication provider is configured. ' +

@@ -1,7 +1,61 @@
 
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 
-dotenv.config();
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+export const REPO_ROOT = path.resolve(__dirname, '../../..');
+export const ROOT_ENV_PATH = path.join(REPO_ROOT, '.env');
+
+let rootEnvLoaded = false;
+
+/**
+ * Deterministically loads the repository-root `.env` file once regardless of
+ * `process.cwd()`, while preserving any explicit shell environment overrides.
+ */
+export function loadRootEnv() {
+  if (rootEnvLoaded) return;
+  rootEnvLoaded = true;
+  if (fs.existsSync(ROOT_ENV_PATH)) {
+    dotenv.config({ path: ROOT_ENV_PATH });
+  }
+}
+
+loadRootEnv();
+
+export function isProductionEnv() {
+  return (process.env.NODE_ENV || 'development').trim().toLowerCase() === 'production';
+}
+
+export function parsePort(rawValue, fallback, varName = 'PORT') {
+  if (rawValue === undefined || rawValue === null || String(rawValue).trim() === '') {
+    return fallback;
+  }
+  const str = String(rawValue).trim();
+  if (!/^\d+$/.test(str)) {
+    throw new Error(`Invalid ${varName} "${str}": must be an integer between 1 and 65535.`);
+  }
+  const parsed = Number(str);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+    throw new Error(`Invalid ${varName} "${str}": must be an integer between 1 and 65535.`);
+  }
+  return parsed;
+}
+
+export function resolveRepoPath(targetPath, fallbackRelative) {
+  const raw = (targetPath || fallbackRelative).trim();
+  return path.isAbsolute(raw) ? path.normalize(raw) : path.resolve(REPO_ROOT, raw);
+}
+
+function isValidHttpUrl(value) {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
 
 function required(name, fallback) {
   const value = process.env[name] ?? fallback;
@@ -35,11 +89,11 @@ function resolveClientOrigin() {
 
 function resolvePort() {
   if (process.env.BACKEND_PORT) {
-    return Number(process.env.BACKEND_PORT);
+    return parsePort(process.env.BACKEND_PORT, 5000, 'BACKEND_PORT');
   }
 
-  if (process.env.NODE_ENV === 'production' && process.env.PORT) {
-    return Number(process.env.PORT);
+  if (isProductionEnv() && process.env.PORT) {
+    return parsePort(process.env.PORT, 5000, 'PORT');
   }
 
   return 5000;
@@ -59,8 +113,9 @@ export const env = {
   clientOrigin: resolveClientOrigin(),
 
   db: {
+    connectionString: (process.env.DATABASE_URL || '').trim() || null,
     host: required('PGHOST', 'localhost'),
-    port: Number(process.env.PGPORT || 5432),
+    port: parsePort(process.env.PGPORT, 5432, 'PGPORT'),
     user: required('PGUSER', 'postgres'),
     password: required('PGPASSWORD', 'postgres'),
     database: required('PGDATABASE', 'medicare_pro'),
@@ -89,7 +144,9 @@ export const env = {
     false
   ),
 
-  isProd: (process.env.NODE_ENV || 'development') === 'production',
+  get isProd() {
+    return isProductionEnv();
+  },
 };
 
 /**
@@ -100,24 +157,56 @@ export const env = {
 export function validateProductionConfig() {
   const errors = [];
   const warnings = [];
-  const isProd = (process.env.NODE_ENV || 'development').trim().toLowerCase() === 'production';
+  const isProd = isProductionEnv();
 
-  if (!isProd) {
-    return { ok: true, errors, warnings };
+  for (const [varName, raw] of [
+    ['BACKEND_PORT', process.env.BACKEND_PORT],
+    ['PORT', process.env.PORT],
+    ['PGPORT', process.env.PGPORT],
+  ]) {
+    if (raw !== undefined && String(raw).trim() !== '') {
+      try {
+        parsePort(raw, 5000, varName);
+      } catch (err) {
+        errors.push(err.message);
+      }
+    }
   }
 
+  if (!isProd) {
+    return { ok: errors.length === 0, errors, warnings };
+  }
+
+  if ((process.env.DB_MODE || '').trim().toLowerCase() === 'pglite') {
+    errors.push('DB_MODE=pglite is prohibited in production.');
+  }
   if ((process.env.AUTH_ENABLED || 'false').trim().toLowerCase() !== 'true') {
     errors.push('AUTH_ENABLED must be set to "true" in production.');
   }
-  if (!(process.env.KEYCLOAK_JWKS_URI || '').trim()) {
+  const jwksUri = (process.env.KEYCLOAK_JWKS_URI || '').trim();
+  if (!jwksUri) {
     errors.push('KEYCLOAK_JWKS_URI must be configured for RS256 OIDC verification in production.');
+  } else if (!isValidHttpUrl(jwksUri)) {
+    errors.push('KEYCLOAK_JWKS_URI must be a valid http(s) URL.');
   }
-  if (!process.env.PGPASSWORD || process.env.PGPASSWORD === 'postgres') {
+  const issuer = (process.env.KEYCLOAK_ISSUER || '').trim();
+  if (!issuer) {
+    warnings.push('KEYCLOAK_ISSUER is unset; JWT issuer validation will not be enforced.');
+  } else if (!isValidHttpUrl(issuer)) {
+    errors.push('KEYCLOAK_ISSUER must be a valid http(s) URL.');
+  }
+  if (!process.env.DATABASE_URL && (!process.env.PGPASSWORD || process.env.PGPASSWORD === 'postgres')) {
     errors.push('PGPASSWORD must be set to a strong non-default secret in production.');
   }
   const originRaw = (process.env.CLIENT_ORIGIN || '').trim();
   if (!originRaw || originRaw === '*') {
     errors.push('CLIENT_ORIGIN must be configured to an explicit non-wildcard origin in production.');
+  } else {
+    const origins = originRaw.split(',').map((s) => s.trim()).filter(Boolean);
+    const invalidOrigins = origins.filter((o) => !isValidHttpUrl(o));
+    if (invalidOrigins.length) {
+      errors.push('CLIENT_ORIGIN contains invalid URL(s); expected explicit http(s) origins.');
+    }
   }
   if (!(process.env.PRIVATE_STORAGE_DIR || '').trim()) {
     warnings.push('PRIVATE_STORAGE_DIR is using default local directory; mount encrypted persistent storage in production.');

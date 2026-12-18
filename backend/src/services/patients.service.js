@@ -2,6 +2,7 @@ import pool from '../config/db.js';
 import { AppError } from '../utils/AppError.js';
 import { dbConnect, dbQuery } from '../utils/dbError.js';
 import * as patientsRepo from '../repositories/patients.repository.js';
+import { assertTenantOwnership } from './tenantGuard.service.js';
 
 export async function createPatient(input) {
   const client = await dbConnect(pool);
@@ -38,6 +39,13 @@ export async function deactivatePatient(id) {
   return patientsRepo.updatePatient(id, { isActive: false });
 }
 
+export async function assertPatientTenantAccess(req, patientId) {
+  const patient = await patientsRepo.findPatientById(patientId);
+  if (!patient) throw AppError.notFound('Patient not found');
+  assertTenantOwnership(req, patient, 'patient record');
+  return patient;
+}
+
 export async function getPatient(id) {
   const patient = await patientsRepo.findPatientById(id);
   if (!patient) throw AppError.notFound('Patient not found');
@@ -46,9 +54,18 @@ export async function getPatient(id) {
 }
 
 export async function listPatients(query) {
-  const { search, isActive, page = 1, limit = 20 } = query;
+  const { search, isActive, hospitalId = null, isPlatformAdmin = false, page = 1, limit = 20 } = query;
   const offset = (page - 1) * limit;
-  const { rows, total } = await patientsRepo.listPatients({ search, isActive, limit, offset });
+  const strictTenantIsolation = (process.env.STRICT_TENANT_ISOLATION || 'false').trim().toLowerCase() === 'true';
+  const { rows, total } = await patientsRepo.listPatients({
+    search,
+    isActive,
+    hospitalId,
+    isPlatformAdmin,
+    strictTenantIsolation,
+    limit,
+    offset,
+  });
   return { patients: rows, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } };
 }
 
@@ -67,17 +84,18 @@ export function serializePatient(p) {
   if (!p) return null;
   return {
     id: p.id,
-    mrn: p.mrn,
-    fullName: p.full_name,
-    dateOfBirth: p.date_of_birth,
+    mrn: p.mrn || null,
+    fullName: p.full_name ?? p.name ?? null,
+    dateOfBirth: p.date_of_birth || null,
     gender: p.gender,
     phone: p.phone,
     email: p.email,
     address: p.address,
-    bloodType: p.blood_type,
+    bloodType: p.blood_type ?? p.bloodGroup ?? null,
+    hospitalId: p.hospital_id ?? null,
     knownAllergies: p.known_allergies || [],
     chronicConditions: p.chronic_conditions || [],
-    primaryPhysician: p.primary_physician,
+    primaryPhysician: p.primary_physician || null,
     emergencyContactName: p.emergency_contact_name,
     emergencyContactPhone: p.emergency_contact_phone,
     isActive: p.is_active,

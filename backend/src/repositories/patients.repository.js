@@ -20,13 +20,14 @@ export async function insertPatient(data, client = pool) {
     `INSERT INTO patients (
        mrn, full_name, date_of_birth, gender, phone, email, address, blood_type,
        known_allergies, chronic_conditions, primary_physician,
-       emergency_contact_name, emergency_contact_phone
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+       emergency_contact_name, emergency_contact_phone, hospital_id
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
      RETURNING *`,
     [
-      data.mrn, data.fullName, data.dateOfBirth, data.gender, data.phone, data.email,
-      data.address, data.bloodType, data.knownAllergies, data.chronicConditions,
+      data.mrn, data.fullName, data.dateOfBirth, data.gender || 'unspecified', data.phone, data.email,
+      data.address, data.bloodType, data.knownAllergies || [], data.chronicConditions || [],
       data.primaryPhysician, data.emergencyContactName, data.emergencyContactPhone,
+      data.hospitalId || null,
     ]
   );
   return rows[0];
@@ -71,17 +72,28 @@ export async function findPatientByMrn(mrn, client = pool) {
   return rows[0] || null;
 }
 
-export async function listPatients({ search, isActive, limit, offset }, client = pool) {
+export async function listPatients(
+  { search, isActive, hospitalId = null, isPlatformAdmin = false, strictTenantIsolation = false, limit, offset },
+  client = pool
+) {
   const conditions = [];
   const params = [];
 
   if (search) {
     params.push(`%${search.toLowerCase()}%`);
-    conditions.push(`(LOWER(full_name) LIKE $${params.length} OR LOWER(mrn) LIKE $${params.length})`);
+    conditions.push(`(LOWER(COALESCE(full_name, name, '')) LIKE $${params.length} OR LOWER(COALESCE(mrn, '')) LIKE $${params.length})`);
   }
   if (isActive !== undefined) {
     params.push(isActive);
     conditions.push(`is_active = $${params.length}`);
+  }
+  if (!isPlatformAdmin && hospitalId) {
+    params.push(hospitalId);
+    conditions.push(
+      strictTenantIsolation
+        ? `hospital_id = $${params.length}`
+        : `(hospital_id = $${params.length} OR hospital_id IS NULL)`
+    );
   }
 
   const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';

@@ -3,7 +3,7 @@ import net from 'net';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import pkg from 'pg';
-import { env } from './env.js';
+import { env, isProductionEnv } from './env.js';
 import { logger } from '../utils/logger.js';
 import { wrapDatabaseOperation } from '../utils/dbError.js';
 
@@ -19,28 +19,113 @@ const SCHEMA_FILES = [
   'schema_workflow.sql',
   'ocr_schema.sql',
   'schema_multitenant.sql',
+  'schema_appointments.sql',
 ];
 
-const hasExplicitExternalPgConfig = Boolean(
-  process.env.PGHOST ||
-    process.env.PGPORT ||
-    process.env.DATABASE_URL ||
-    process.env.DB_MODE === 'postgres'
-);
+/**
+ * Evaluates external PostgreSQL / PGlite selection dynamically from current env.
+ * Precedence: DATABASE_URL > individual PG* variables.
+ */
+export function getDatabaseSelectionConfig() {
+  const dbMode = (process.env.DB_MODE || '').trim().toLowerCase();
+  const databaseUrl = (process.env.DATABASE_URL || '').trim();
+  const hasPgVars = Boolean(
+    process.env.PGHOST ||
+      process.env.PGPORT ||
+      process.env.PGUSER ||
+      process.env.PGDATABASE
+  );
+  const hasExplicitExternalPgConfig = Boolean(
+    databaseUrl || hasPgVars || dbMode === 'postgres'
+  );
+  const forceEmbeddedPglite = dbMode === 'pglite';
+  const isProd = isProductionEnv();
+  const isTest = (process.env.NODE_ENV || '').trim().toLowerCase() === 'test';
+  const allowEmbeddedFallback =
+    !hasExplicitExternalPgConfig && !isProd;
 
-const forceEmbeddedPglite =
-  (process.env.DB_MODE || '').trim().toLowerCase() === 'pglite';
+  if (isTest && dbMode !== 'pglite') {
+    const testUrl = (process.env.TEST_DATABASE_URL || '').trim();
+    for (const [varName, raw] of [
+      ['TEST_DATABASE_URL', testUrl],
+      ['DATABASE_URL', databaseUrl],
+    ]) {
+      if (raw) {
+        let parsed;
+        try {
+          parsed = new URL(raw);
+        } catch {
+          throw new Error(`Invalid ${varName} format.`);
+        }
+        const dbName = parsed.pathname.replace(/^\/+/, '').split('/')[0].trim().toLowerCase();
+        if (dbName === 'medicare_pro') {
+          throw new Error(`Test safety guard: ${varName} cannot target "medicare_pro" in test mode.`);
+        }
+      }
+    }
+    const targetDb = (process.env.PGDATABASE || env.db.database || '').trim().toLowerCase();
+    if (!databaseUrl && !testUrl && targetDb === 'medicare_pro') {
+      throw new Error('Test safety guard: PGDATABASE="medicare_pro" is forbidden in test mode.');
+    }
+  }
 
-const allowEmbeddedFallback =
-  forceEmbeddedPglite || (!hasExplicitExternalPgConfig && !env.isProd);
+  return {
+    dbMode,
+    databaseUrl,
+    hasExplicitExternalPgConfig,
+    forceEmbeddedPglite,
+    allowEmbeddedFallback,
+    isProd,
+  };
+}
 
 function createPgPool() {
+  const selection = getDatabaseSelectionConfig();
+
+  if (selection.databaseUrl) {
+    let parsed;
+    try {
+      parsed = new URL(selection.databaseUrl);
+    } catch {
+      throw new Error('Invalid DATABASE_URL format.');
+    }
+    if (!['postgres:', 'postgresql:'].includes(parsed.protocol)) {
+      throw new Error('DATABASE_URL must use postgres:// or postgresql:// scheme.');
+    }
+    const instance = new Pool({
+      connectionString: selection.databaseUrl,
+      max: 20,
+      idleTimeoutMillis: 30000,
+      connectionTimeoutMillis: 5000,
+    });
+    instance.on('error', (err) => {
+      logger.error('Unexpected PostgreSQL pool error', { error: err.message });
+    });
+    instance.on('connect', () => {
+      logger.debug('New PostgreSQL client connected');
+    });
+    logger.info('🔌 Database backend selected: PostgreSQL (external, via DATABASE_URL)');
+    return instance;
+  }
+
+  if (selection.hasExplicitExternalPgConfig && !(process.env.PGPASSWORD || '').trim()) {
+    throw new Error(
+      'PGPASSWORD is required when external PostgreSQL is explicitly configured without DATABASE_URL.'
+    );
+  }
+
+  const host = (process.env.PGHOST || env.db.host).trim();
+  const port = process.env.PGPORT ? Number(process.env.PGPORT) : env.db.port;
+  const user = (process.env.PGUSER || env.db.user).trim();
+  const password = process.env.PGPASSWORD ?? env.db.password;
+  const database = (process.env.PGDATABASE || env.db.database).trim();
+
   const instance = new Pool({
-    host: env.db.host,
-    port: env.db.port,
-    user: env.db.user,
-    password: env.db.password,
-    database: env.db.database,
+    host,
+    port,
+    user,
+    password,
+    database,
     max: 20,
     idleTimeoutMillis: 30000,
     connectionTimeoutMillis: 5000,
@@ -54,6 +139,7 @@ function createPgPool() {
     logger.debug('New PostgreSQL client connected');
   });
 
+  logger.info(`🔌 Database backend selected: PostgreSQL (external, ${host}:${port}/${database})`);
   return instance;
 }
 
@@ -208,8 +294,14 @@ async function resolveBackend() {
   if (backendInitPromise) return backendInitPromise;
 
   backendInitPromise = (async () => {
-    if (!forceEmbeddedPglite) {
-      if (!allowEmbeddedFallback) {
+    const selection = getDatabaseSelectionConfig();
+
+    if (selection.forceEmbeddedPglite && selection.isProd) {
+      throw new Error('DB_MODE=pglite is prohibited in production.');
+    }
+
+    if (!selection.forceEmbeddedPglite) {
+      if (!selection.allowEmbeddedFallback) {
         activeBackend = createPgPool();
         return activeBackend;
       }

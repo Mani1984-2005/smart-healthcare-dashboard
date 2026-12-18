@@ -1,7 +1,47 @@
+import pool from '../config/db.js';
 import { AppError } from '../utils/AppError.js';
 import { ROLES } from '../config/roles.js';
 
 const PLATFORM_WIDE_ROLES = new Set([ROLES.PLATFORM_ADMIN, ROLES.SYSTEM]);
+const STAFF_ROLES = new Set(
+  Object.values(ROLES).filter((r) => r !== ROLES.PATIENT)
+);
+
+export function isPatientScopedCaller(req) {
+  const roles = req?.roles;
+  if (!Array.isArray(roles) || roles.length === 0) return true;
+  return !roles.some((r) => STAFF_ROLES.has(String(r).toLowerCase()));
+}
+
+export function requireVerifiedPatientId(req) {
+  const pid = req?.user?.patientId ?? req?.user?.patient_id ?? null;
+  if (pid === null || pid === undefined || String(pid).trim() === '') {
+    throw new AppError('Forbidden: verified patient identity is required.', 403, 'FORBIDDEN');
+  }
+  return String(pid).trim();
+}
+
+export async function assertPrescriptionAccess(req, prescriptionId, resourceLabel = 'prescription', dbPool = pool) {
+  const patientScoped = isPatientScopedCaller(req);
+  const verifiedPatientId = patientScoped ? requireVerifiedPatientId(req) : null;
+
+  const result = await dbPool.query(
+    `SELECT id, patient_id, hospital_id FROM prescriptions WHERE id = $1`,
+    [prescriptionId]
+  );
+  const row = result.rows[0];
+
+  if (patientScoped) {
+    if (!row || row.patient_id === null || row.patient_id === undefined || String(row.patient_id) !== verifiedPatientId) {
+      throw new AppError(`Forbidden: you are not authorized to access this ${resourceLabel}.`, 403, 'FORBIDDEN');
+    }
+  } else if (!row) {
+    throw AppError.notFound('Prescription not found');
+  }
+
+  assertTenantOwnership(req, row, `${resourceLabel} record`);
+  return row;
+}
 
 export function isPlatformAdmin(roles = []) {
   return Array.isArray(roles) && roles.some((role) => PLATFORM_WIDE_ROLES.has(role));
@@ -96,4 +136,28 @@ export function assertTenantOwnership(req, resource, resourceLabel = 'resource')
       'CROSS_TENANT_ACCESS'
     );
   }
+}
+
+/**
+ * Resolves authenticated hospital context for list/export endpoints and
+ * rejects missing tenant context when STRICT_TENANT_ISOLATION=true and
+ * authentication is enabled.
+ */
+export function resolveTenantListContext(req) {
+  const hospitalId = req?.hospitalId || req?.user?.hospital_id || null;
+  const platformAdmin = isPlatformAdmin(req?.roles);
+  const strictMode = (process.env.STRICT_TENANT_ISOLATION || 'false').trim().toLowerCase() === 'true';
+  const authEnabled =
+    req?.authMode === 'keycloak' ||
+    (process.env.AUTH_ENABLED || 'false').trim().toLowerCase() === 'true';
+
+  if (strictMode && authEnabled && !platformAdmin && !hospitalId) {
+    throw new AppError(
+      'Access denied: hospital tenant context is required.',
+      403,
+      'CROSS_TENANT_ACCESS'
+    );
+  }
+
+  return { hospitalId, platformAdmin, strictMode };
 }

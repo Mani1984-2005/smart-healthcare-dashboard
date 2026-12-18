@@ -1,16 +1,15 @@
 // Part 3B — Auth/RBAC environment config. Isolated from config/env.js so
 // Part 1-3A modules remain untouched; imported only by auth-aware modules.
 import crypto from 'crypto';
-import dotenv from 'dotenv';
-dotenv.config();
+import { loadRootEnv, isProductionEnv } from './env.js';
+
+loadRootEnv();
+
+export { isProductionEnv };
 
 // Ephemeral in-memory signing key used ONLY in non-production when
 // DEV_JWT_SECRET is unset. Never persisted and never used in production.
 const ephemeralDevJwtSecret = crypto.randomBytes(32).toString('hex');
-
-export function isProductionEnv() {
-  return (process.env.NODE_ENV || 'development').trim().toLowerCase() === 'production';
-}
 
 export const authEnv = {
   // Master switch. Read dynamically so runtime environment and tests are accurate.

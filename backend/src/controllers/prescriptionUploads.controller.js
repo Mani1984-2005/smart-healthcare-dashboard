@@ -64,7 +64,7 @@ import {
   UPLOAD_SOURCES,
   UPLOAD_STATUSES,
 } from '../services/prescriptionUploads.service.js';
-import { assertTenantOwnership } from '../services/tenantGuard.service.js';
+import { assertTenantOwnership, resolveTenantListContext } from '../services/tenantGuard.service.js';
 import {
   MAX_EXPORT_RECORDS,
   resolveExportFormat,
@@ -347,6 +347,13 @@ export const createUpload = asyncHandler(async (req, res) => {
           return { duplicate: true, existing };
         }
 
+        const { hospitalId: authHospitalId, platformAdmin } = resolveTenantListContext(req);
+        const effectiveHospitalId = authHospitalId
+          ? authHospitalId
+          : platformAdmin
+          ? req.body?.hospitalId || req.body?.hospital_id || null
+          : null;
+
         const row = await insertUpload(client, {
           originalFilename: file.originalname,
           storedFilename: file.filename,
@@ -359,6 +366,7 @@ export const createUpload = asyncHandler(async (req, res) => {
           imageHeight: validated.imageHeight,
           patientId: null, // never guessed — no verified identity mapping
           doctorId: null,
+          hospitalId: effectiveHospitalId,
         });
 
         await insertAuditEntry(client, {
@@ -660,6 +668,8 @@ export const listUploadsHandler = asyncHandler(async (req, res) => {
 
   const includeDeleted = query.includeDeleted === 'true';
 
+  const { hospitalId, platformAdmin, strictMode } = resolveTenantListContext(req);
+
   const { rows, total } = await listUploads({
     limit,
     offset,
@@ -667,6 +677,9 @@ export const listUploadsHandler = asyncHandler(async (req, res) => {
     uploadSource,
     filenameQuery,
     includeDeleted,
+    hospitalId,
+    isPlatformAdmin: platformAdmin,
+    strictTenantIsolation: strictMode,
   });
 
   res.json({
@@ -1086,12 +1099,17 @@ export const exportUploads = asyncHandler(async (req, res) => {
     );
   }
 
+  const { hospitalId, platformAdmin, strictMode } = resolveTenantListContext(req);
+
   const { rows } = await listUploads({
     limit: MAX_EXPORT_RECORDS,
     offset: 0,
     status,
     uploadSource,
     filenameQuery,
+    hospitalId,
+    isPlatformAdmin: platformAdmin,
+    strictTenantIsolation: strictMode,
   });
 
   const records = rows.map(serializeUpload);

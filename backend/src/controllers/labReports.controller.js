@@ -1,7 +1,8 @@
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { recordAudit, auditContextFromRequest } from '../services/audit.service.js';
-import { assertTenantOwnership } from '../services/tenantGuard.service.js';
+import { assertPrescriptionAccess, assertTenantOwnership } from '../services/tenantGuard.service.js';
 import * as labService from '../services/labReports.service.js';
+import { assertPatientTenantAccess } from '../services/patients.service.js';
 
 export const createLabReport = asyncHandler(async (req, res) => {
   const { report, safetyFlags } = await labService.createLabReport(req.body);
@@ -37,11 +38,13 @@ export const getLabReport = asyncHandler(async (req, res) => {
 });
 
 export const listPatientLabReports = asyncHandler(async (req, res) => {
+  await assertPatientTenantAccess(req, req.params.patientId);
   const rows = await labService.listPatientLabReports(req.params.patientId, req.pagination);
   res.json({ success: true, data: rows.map(labService.serializeLabReport) });
 });
 
 export const listPrescriptionLabReports = asyncHandler(async (req, res) => {
+  await assertPrescriptionAccess(req, req.params.id, 'prescription lab reports');
   const rows = await labService.listPrescriptionLabReports(req.params.id);
   res.json({ success: true, data: rows.map(labService.serializeLabReport) });
 });

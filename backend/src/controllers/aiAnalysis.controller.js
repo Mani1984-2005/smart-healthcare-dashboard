@@ -3,6 +3,7 @@ import { AppError } from '../utils/AppError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { logger } from '../utils/logger.js';
 import { recordAudit, auditContextFromRequest } from '../services/audit.service.js';
+import { assertPrescriptionAccess, assertTenantOwnership, resolveTenantListContext } from '../services/tenantGuard.service.js';
 import { runAiAnalysis } from '../services/aiAnalysis.service.js';
 
 /**
@@ -21,6 +22,8 @@ export const analyzePrescription = asyncHandler(async (req, res) => {
     throw AppError.notFound('Prescription not found');
   }
   const prescription = rxResult.rows[0];
+  resolveTenantListContext(req);
+  assertTenantOwnership(req, prescription, 'prescription record');
 
   if (prescription.status !== 'ocr_complete') {
     throw AppError.conflict(
@@ -34,6 +37,7 @@ export const analyzePrescription = asyncHandler(async (req, res) => {
   await recordAudit({ prescriptionId: id, action: 'AI_ANALYSIS_STARTED', ...auditCtx });
 
   let analysis;
+  let analysisId;
   const client = await pool.connect();
   try {
     analysis = runAiAnalysis({ rawOcrText: prescription.raw_ocr_text, patientAllergies: knownAllergies });
@@ -90,7 +94,7 @@ export const analyzePrescription = asyncHandler(async (req, res) => {
       ]
     );
     const analysisRow = upsert.rows[0];
-    const analysisId = analysisRow.id;
+    analysisId = analysisRow.id;
 
     // Clear previous child rows for a clean re-analysis
     await client.query(`DELETE FROM extracted_medicines WHERE analysis_id = $1`, [analysisId]);
@@ -147,28 +151,28 @@ export const analyzePrescription = asyncHandler(async (req, res) => {
     }
 
     await client.query('COMMIT');
-
-    await recordAudit({
-      prescriptionId: id,
-      action: 'AI_ANALYSIS_COMPLETED',
-      details: {
-        medicinesFound: analysis.medicines.length,
-        riskLevel: analysis.riskLevel,
-        interactions: analysis.interactions.length,
-        allergyWarnings: analysis.allergyWarnings.length,
-      },
-      ...auditCtx,
-    });
-
-    res.status(201).json({ success: true, data: await serializeFullAnalysis(analysisId) });
   } catch (err) {
     await client.query('ROLLBACK');
     logger.error('AI analysis failed', { prescriptionId: id, error: err.message });
+    client.release();
     await recordAudit({ prescriptionId: id, action: 'AI_ANALYSIS_FAILED', details: { error: err.message }, ...auditCtx });
     throw err;
-  } finally {
-    client.release();
   }
+  client.release();
+
+  await recordAudit({
+    prescriptionId: id,
+    action: 'AI_ANALYSIS_COMPLETED',
+    details: {
+      medicinesFound: analysis.medicines.length,
+      riskLevel: analysis.riskLevel,
+      interactions: analysis.interactions.length,
+      allergyWarnings: analysis.allergyWarnings.length,
+    },
+    ...auditCtx,
+  });
+
+  res.status(201).json({ success: true, data: await serializeFullAnalysis(analysisId) });
 });
 
 /**
@@ -177,6 +181,7 @@ export const analyzePrescription = asyncHandler(async (req, res) => {
  */
 export const getPrescriptionAnalysis = asyncHandler(async (req, res) => {
   const { id } = req.params;
+  await assertPrescriptionAccess(req, id, 'prescription analysis');
 
   const analysisResult = await pool.query(`SELECT id FROM ai_analyses WHERE prescription_id = $1`, [id]);
   if (analysisResult.rows.length === 0) {

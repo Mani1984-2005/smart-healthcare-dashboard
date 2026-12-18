@@ -3,10 +3,10 @@ import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
-import { env } from '../config/env.js';
+import { env, resolveRepoPath } from '../config/env.js';
 import { AppError } from '../utils/AppError.js';
 
-const UPLOAD_ROOT = path.resolve(process.cwd(), env.uploadDir);
+const UPLOAD_ROOT = resolveRepoPath(env.uploadDir, 'uploads');
 
 // Ensure the upload directory exists at boot.
 if (!fs.existsSync(UPLOAD_ROOT)) {

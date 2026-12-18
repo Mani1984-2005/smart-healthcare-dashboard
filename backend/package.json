@@ -7,7 +7,9 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
-    "test": "node --test tests/*.test.js",
+    "test": "node --import ./tests/helpers/testEnv.js --test tests/*.test.js",
+    "test:unit": "node --import ./tests/helpers/testEnv.js --test tests/appointments.test.js tests/configIntegrity.test.js tests/errorHandler.test.js tests/medgemmaClinicalAssistant.test.js tests/medgemmaPhase3.test.js tests/navigationConsolidation.test.js tests/ocrService.test.js tests/prescriptionIntelligence.test.js tests/prescriptionUploads.unit.test.js tests/queueWorkflow.test.js",
+    "test:live": "node --import ./tests/helpers/testEnv.js --test tests/prescriptionUploads.live.test.js",
     "migrate": "node src/db/migrate.js"
   },
   "dependencies": {

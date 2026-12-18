@@ -49,9 +49,10 @@ CREATE TABLE IF NOT EXISTS appointments (
   doctor_id        UUID NOT NULL REFERENCES doctors(id) ON DELETE CASCADE,
   appointment_date DATE NOT NULL,
   appointment_time VARCHAR(20) NOT NULL,
-  status           appointment_status NOT NULL DEFAULT 'scheduled',
-  reason           TEXT,
-  idempotency_key  VARCHAR(64),
+  status              appointment_status NOT NULL DEFAULT 'scheduled',
+  reason              TEXT,
+  cancellation_reason TEXT,
+  idempotency_key     VARCHAR(64),
   created_by       UUID REFERENCES users(id) ON DELETE SET NULL,
   created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -74,3 +75,23 @@ DROP TRIGGER IF EXISTS trg_appointments_updated_at ON appointments;
 CREATE TRIGGER trg_appointments_updated_at
 BEFORE UPDATE ON appointments
 FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE IF NOT EXISTS public.appointment_reschedule_idempotency (
+  id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id         TEXT NOT NULL,
+  appointment_id    TEXT NOT NULL,
+  idempotency_key   VARCHAR(255) NOT NULL,
+  payload_hash      VARCHAR(64) NOT NULL,
+  target_date       DATE NOT NULL,
+  target_time       VARCHAR(32) NOT NULL,
+  status            VARCHAR(32) NOT NULL DEFAULT 'completed',
+  response_snapshot JSONB NOT NULL,
+  created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at        TIMESTAMPTZ NOT NULL DEFAULT (now() + interval '24 hours')
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_appt_resched_idem_key
+  ON public.appointment_reschedule_idempotency (tenant_id, appointment_id, idempotency_key);
+
+CREATE INDEX IF NOT EXISTS idx_appt_resched_idem_expires
+  ON public.appointment_reschedule_idempotency (expires_at);

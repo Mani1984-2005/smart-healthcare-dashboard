@@ -9,8 +9,8 @@ import multer from 'multer';
 import { env } from '../config/env.js';
 import { AppError } from '../utils/AppError.js';
 import { ocrAccess } from '../middleware/ocrAccess.js';
-import { requirePermission, requireAnyPermission } from '../middleware/authorize.js';
-import { PERMISSIONS } from '../config/roles.js';
+import { requireRole, requirePermission, requireAnyPermission } from '../middleware/authorize.js';
+import { ROLES, PERMISSIONS } from '../config/roles.js';
 import {
   validateUuidParam,
   validatePagination,
@@ -79,6 +79,23 @@ const router = Router();
 // Every route behind the access gate (fail-closed in production,
 // OIDC-enforced when AUTH_ENABLED=true, development-only otherwise).
 router.use(ocrAccess);
+// Prescription uploads currently have no verified patient-to-upload ownership
+// mapping (patient_id is null on insert), so deny patient-role access to these
+// staff-only routes until verified patient ownership is implemented.
+router.use(
+  requireRole(
+    ROLES.PLATFORM_ADMIN,
+    ROLES.HOSPITAL_ADMIN,
+    ROLES.ADMIN,
+    ROLES.DOCTOR,
+    ROLES.NURSE,
+    ROLES.PHARMACIST,
+    ROLES.RADIOLOGIST,
+    ROLES.RECEPTIONIST,
+    ROLES.AUDITOR,
+    ROLES.SYSTEM
+  )
+);
 
 router.post(
   '/',

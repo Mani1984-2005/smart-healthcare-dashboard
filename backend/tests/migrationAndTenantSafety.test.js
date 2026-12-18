@@ -190,13 +190,13 @@ describe('Phase 3.2.2 Migration Safety & Patient Tenant Isolation', () => {
       };
 
       const first = await runMigrations(pgliteAdapter);
-      assert.deepEqual(first.filesApplied, ['reconcile_medicare_pro.sql']);
+      assert.deepEqual(first.filesApplied, ['reconcile_medicare_pro.sql', 'migration_reschedule_idempotency.sql']);
       assert.deepEqual(first.filesSkipped, []);
 
       // Re-run to verify ledger skips already-applied migration safely
       const second = await runMigrations(pgliteAdapter);
       assert.deepEqual(second.filesApplied, []);
-      assert.deepEqual(second.filesSkipped, ['reconcile_medicare_pro.sql']);
+      assert.deepEqual(second.filesSkipped, ['reconcile_medicare_pro.sql', 'migration_reschedule_idempotency.sql']);
 
       const trgRes = await pglite.query(`
         SELECT trigger_name, event_object_table

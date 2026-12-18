@@ -1,6 +1,7 @@
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { recordAudit, auditContextFromRequest } from '../services/audit.service.js';
-import { assertTenantOwnership } from '../services/tenantGuard.service.js';
+import { assertTenantOwnership, isPlatformAdmin } from '../services/tenantGuard.service.js';
+import { AppError } from '../utils/AppError.js';
 import * as patientsService from '../services/patients.service.js';
 import {
   MAX_EXPORT_RECORDS,
@@ -31,11 +32,29 @@ const PATIENT_EXPORT_COLUMNS = [
 ];
 
 export const createPatient = asyncHandler(async (req, res) => {
-  const patient = await patientsService.createPatient(req.body);
+  const authHospitalId = req.hospitalId || req.user?.hospital_id || null;
+  const platformAdmin = isPlatformAdmin(req.roles);
+  const strictMode = (process.env.STRICT_TENANT_ISOLATION || 'false').trim().toLowerCase() === 'true';
+
+  if (strictMode && req.authMode === 'keycloak' && !platformAdmin && !authHospitalId) {
+    throw new AppError('Access denied: hospital tenant context is required.', 403, 'CROSS_TENANT_ACCESS');
+  }
+
+  // Never trust client-supplied hospitalId when an authenticated hospital context exists.
+  const effectiveHospitalId = authHospitalId
+    ? authHospitalId
+    : platformAdmin
+    ? req.body?.hospitalId || req.body?.hospital_id || null
+    : null;
+
+  const patient = await patientsService.createPatient({
+    ...req.body,
+    hospitalId: effectiveHospitalId,
+  });
   await recordAudit({
     userId: req.user?.id,
     action: 'PATIENT_CREATED',
-    details: { patientId: patient.id, mrn: patient.mrn },
+    details: { patientId: patient.id, mrn: patient.mrn, hospitalId: patient.hospital_id || null },
     ...auditContextFromRequest(req),
   });
   res.status(201).json({ success: true, data: patientsService.serializePatient(patient) });
@@ -89,9 +108,19 @@ export const listPatients = asyncHandler(async (req, res) => {
       ? true
       : isActive === 'true';
 
+  const authHospitalId = req.hospitalId || req.user?.hospital_id || null;
+  const platformAdmin = isPlatformAdmin(req.roles);
+  const strictMode = (process.env.STRICT_TENANT_ISOLATION || 'false').trim().toLowerCase() === 'true';
+
+  if (strictMode && req.authMode === 'keycloak' && !platformAdmin && !authHospitalId) {
+    throw new AppError('Access denied: hospital tenant context is required.', 403, 'CROSS_TENANT_ACCESS');
+  }
+
   const result = await patientsService.listPatients({
     search,
     isActive: resolvedIsActive,
+    hospitalId: authHospitalId,
+    isPlatformAdmin: platformAdmin,
     page,
     limit,
   });
@@ -112,9 +141,19 @@ export const exportPatients = asyncHandler(async (req, res) => {
       ? true
       : isActive === 'true';
 
+  const authHospitalId = req.hospitalId || req.user?.hospital_id || null;
+  const platformAdmin = isPlatformAdmin(req.roles);
+  const strictMode = (process.env.STRICT_TENANT_ISOLATION || 'false').trim().toLowerCase() === 'true';
+
+  if (strictMode && req.authMode === 'keycloak' && !platformAdmin && !authHospitalId) {
+    throw new AppError('Access denied: hospital tenant context is required.', 403, 'CROSS_TENANT_ACCESS');
+  }
+
   const result = await patientsService.listPatients({
     search,
     isActive: resolvedIsActive,
+    hospitalId: authHospitalId,
+    isPlatformAdmin: platformAdmin,
     page: 1,
     limit: MAX_EXPORT_RECORDS,
   });

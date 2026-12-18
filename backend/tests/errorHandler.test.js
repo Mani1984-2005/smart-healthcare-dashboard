@@ -19,11 +19,17 @@ const originalIssuer = process.env.KEYCLOAK_ISSUER;
 const originalAudience = process.env.KEYCLOAK_AUDIENCE;
 const originalPgHost = process.env.PGHOST;
 const originalPgPort = process.env.PGPORT;
+const originalDbMode = process.env.DB_MODE;
+const originalPgDb = process.env.PGDATABASE;
+const originalPgPassword = process.env.PGPASSWORD;
 
 // Point PostgreSQL to an unreachable port BEFORE importing pool/routes so the
 // real database-outage test deterministically triggers a genuine pg-pool failure.
+process.env.DB_MODE = 'postgres';
 process.env.PGHOST = '127.0.0.1';
 process.env.PGPORT = '1';
+process.env.PGDATABASE = 'medicare_pro_unreachable_test';
+process.env.PGPASSWORD = 'test-only-password';
 
 let server;
 let jwksServer;

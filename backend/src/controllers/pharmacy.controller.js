@@ -1,5 +1,6 @@
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { recordAudit, auditContextFromRequest } from '../services/audit.service.js';
+import { assertPrescriptionAccess } from '../services/tenantGuard.service.js';
 import * as pharmacyService from '../services/pharmacy.service.js';
 
 export const dispenseMedicine = asyncHandler(async (req, res) => {
@@ -32,6 +33,7 @@ export const updateDispensation = asyncHandler(async (req, res) => {
 });
 
 export const listDispensationsForPrescription = asyncHandler(async (req, res) => {
+  await assertPrescriptionAccess(req, req.params.id, 'prescription dispensations');
   const rows = await pharmacyService.getDispensationsForPrescription(req.params.id);
   res.json({ success: true, data: rows.map(pharmacyService.serializeDispensation) });
 });

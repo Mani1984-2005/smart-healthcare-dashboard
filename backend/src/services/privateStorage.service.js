@@ -13,6 +13,7 @@ import fsPromises from 'fs/promises';
 import path from 'path';
 import crypto from 'crypto';
 
+import { resolveRepoPath } from '../config/env.js';
 import { UPLOAD_ROOT_DIR } from '../middleware/upload.js';
 import { AppError } from '../utils/AppError.js';
 import { logger } from '../utils/logger.js';
@@ -23,9 +24,9 @@ function isPathInside(childPath, parentPath) {
   return resolvedChild === resolvedParent || resolvedChild.startsWith(resolvedParent + path.sep);
 }
 
-const PRIVATE_ROOT_DIR = path.resolve(
-  process.cwd(),
-  process.env.PRIVATE_STORAGE_DIR || 'private-prescription-uploads'
+const PRIVATE_ROOT_DIR = resolveRepoPath(
+  process.env.PRIVATE_STORAGE_DIR,
+  'private-prescription-uploads'
 );
 
 // Fail fast if the private root would land inside the legacy upload directory.

@@ -11,6 +11,7 @@ import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -27,9 +28,22 @@ let ocr;
 let server;
 let pool;
 let cleanupIds = [];
+let testPrivateDir;
+let testPublicDir;
+let hasDedicatedTestDb = false;
 
 before(async () => {
   process.env.OCR_ENGINE = 'paddleocr';
+  testPrivateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'medicare-live-priv-'));
+  testPublicDir = fs.mkdtempSync(path.join(os.tmpdir(), 'medicare-live-pub-'));
+  process.env.PRIVATE_STORAGE_DIR = testPrivateDir;
+  process.env.UPLOAD_DIR = testPublicDir;
+
+  hasDedicatedTestDb = Boolean(
+    (process.env.TEST_DATABASE_URL || '').trim() ||
+      ((process.env.DB_MODE || '').trim().toLowerCase() === 'postgres' &&
+        (process.env.PGDATABASE || '').trim().toLowerCase() !== 'medicare_pro')
+  );
 
   // 1. Is the real PaddleOCR service reachable?
   const paddleUrl = process.env.PADDLEOCR_URL || 'http://127.0.0.1:8001';
@@ -43,20 +57,25 @@ before(async () => {
     serviceUp = false;
   }
 
-  // 2. Is the OCR schema reachable?
-  try {
-    pool = (await import('../src/config/db.js')).default;
-    await pool.query(
-      `SELECT 1 FROM information_schema.tables
-       WHERE table_schema = 'public' AND table_name = 'prescription_uploads'`
-    );
-    dbReady = true;
-  } catch {
-    dbReady = false;
+  // 2. Is a dedicated disposable PostgreSQL test database configured and reachable?
+  if (hasDedicatedTestDb) {
+    try {
+      pool = (await import('../src/config/db.js')).default;
+      await pool.query(
+        `SELECT 1 FROM information_schema.tables
+         WHERE table_schema = 'public' AND table_name = 'prescription_uploads'`
+      );
+      dbReady = true;
+    } catch {
+      dbReady = false;
+    }
+  }
+
+  if (serviceUp) {
+    ocr = await import('../src/services/ocr.service.js');
   }
 
   if (serviceUp && dbReady) {
-    ocr = await import('../src/services/ocr.service.js');
     const router = (await import('../src/routes/prescriptionUploads.routes.js')).default;
     const errorHandler = (await import('../src/middleware/errorHandler.js')).errorHandler;
     const app = express();
@@ -101,6 +120,8 @@ after(async () => {
     }
     await pool.end().catch(() => {});
   }
+  if (testPrivateDir) fs.rmSync(testPrivateDir, { recursive: true, force: true });
+  if (testPublicDir) fs.rmSync(testPublicDir, { recursive: true, force: true });
 });
 
 describe('Live PaddleOCR integration', () => {
@@ -151,8 +172,12 @@ describe('Live PaddleOCR integration', () => {
   });
 
   test('full HTTP pipeline with the REAL service persists OCR + audit', async (t) => {
+    if (!hasDedicatedTestDb) {
+      t.skip('Dedicated disposable PostgreSQL test database (TEST_DATABASE_URL) not configured — skipping live DB test');
+      return;
+    }
     if (!serviceUp || !dbReady) {
-      t.skip('PaddleOCR service or database not reachable');
+      t.skip('PaddleOCR service or dedicated test database not reachable');
       return;
     }
 
