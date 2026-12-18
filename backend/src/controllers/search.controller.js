@@ -1,8 +1,15 @@
 import pool from '../config/db.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
+import { AppError } from '../utils/AppError.js';
 import { recordAudit, auditContextFromRequest } from '../services/audit.service.js';
+import {
+  isPatientScopedCaller,
+  requireVerifiedPatientId,
+  resolveTenantListContext,
+} from '../services/tenantGuard.service.js';
 
 const VALID_RISK_LEVELS = new Set(['low', 'medium', 'high', 'critical']);
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * GET /api/search
@@ -38,9 +45,34 @@ export const advancedSearch = asyncHandler(async (req, res) => {
   if (limit > 100) limit = 100;
   const offset = (page - 1) * limit;
 
+  const { hospitalId, platformAdmin, strictMode } = resolveTenantListContext(req);
+  if (hospitalId && !UUID_RE.test(hospitalId)) {
+    throw new AppError(
+      'Access denied: invalid hospital tenant context.',
+      403,
+      'CROSS_TENANT_ACCESS'
+    );
+  }
+
   const conditions = [];
   const values = [];
   let idx = 1;
+
+  if (!platformAdmin && hospitalId) {
+    values.push(hospitalId);
+    conditions.push(
+      strictMode
+        ? `p.hospital_id = $${idx}`
+        : `(p.hospital_id = $${idx} OR p.hospital_id IS NULL)`
+    );
+    idx++;
+  }
+
+  if (isPatientScopedCaller(req)) {
+    const patientId = requireVerifiedPatientId(req);
+    values.push(patientId);
+    conditions.push(`p.patient_id::text = $${idx++}`);
+  }
 
   if (riskLevel && VALID_RISK_LEVELS.has(riskLevel)) {
     conditions.push(`a.risk_level = $${idx++}`);
@@ -73,7 +105,20 @@ export const advancedSearch = asyncHandler(async (req, res) => {
     values.push(`%${medicineName}%`);
     idx++;
   }
-  if (q) {
+  const baseWherePrefix = conditions.length ? `${conditions.join(' AND ')} AND ` : '';
+  const hasFreeTextQ = Boolean(q);
+  const useTopNUnion =
+    hasFreeTextQ &&
+    (process.env.SEARCH_STRATEGY || '').trim().toLowerCase() !== 'legacy' &&
+    (process.env.SEARCH_USE_UNION || '').trim().toLowerCase() !== 'false';
+  const useUnionCount =
+    hasFreeTextQ &&
+    (process.env.SEARCH_COUNT_STRATEGY || '').trim().toLowerCase() !== 'legacy' &&
+    (process.env.SEARCH_USE_UNION_COUNT || '').trim().toLowerCase() !== 'false';
+
+  let qIdx = null;
+  if (hasFreeTextQ) {
+    qIdx = idx;
     conditions.push(
       `(a.patient_name ILIKE $${idx} OR a.doctor_name ILIKE $${idx} OR a.diagnosis ILIKE $${idx}
         OR EXISTS (SELECT 1 FROM extracted_medicines em WHERE em.analysis_id = a.id AND em.generic_name ILIKE $${idx}))`
@@ -83,9 +128,7 @@ export const advancedSearch = asyncHandler(async (req, res) => {
   }
 
   const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-
-  const listQuery = `
-    SELECT
+  const selectColumns = `
       a.id, a.prescription_id, a.patient_name, a.doctor_name, a.diagnosis,
       a.risk_level, a.overall_confidence, a.medicines_count, a.interactions_count,
       a.allergy_warnings_count, a.high_risk_count, a.created_at,
@@ -93,17 +136,63 @@ export const advancedSearch = asyncHandler(async (req, res) => {
       COALESCE(
         (SELECT array_agg(DISTINCT em.generic_name) FROM extracted_medicines em WHERE em.analysis_id = a.id),
         '{}'
-      ) AS medicine_names
-    FROM ai_analyses a
-    JOIN prescriptions p ON p.id = a.prescription_id
-    ${whereClause}
-    ORDER BY a.created_at DESC
-    LIMIT $${idx} OFFSET $${idx + 1}
-  `;
-  const countQuery = `SELECT COUNT(*)::int AS total FROM ai_analyses a JOIN prescriptions p ON p.id = a.prescription_id ${whereClause}`;
+      ) AS medicine_names`;
+
+  let listQuery;
+  let listParams;
+  if (useTopNUnion) {
+    const limitIdx = idx;
+    const offsetIdx = idx + 1;
+    const branchLimitIdx = idx + 2;
+    const branchLimit = offset + limit;
+    listQuery = `
+      WITH top_candidates AS (
+        (SELECT a.id, a.created_at FROM ai_analyses a JOIN prescriptions p ON p.id = a.prescription_id WHERE ${baseWherePrefix}a.patient_name ILIKE $${qIdx} ORDER BY a.created_at DESC, a.id DESC LIMIT $${branchLimitIdx})
+        UNION
+        (SELECT a.id, a.created_at FROM ai_analyses a JOIN prescriptions p ON p.id = a.prescription_id WHERE ${baseWherePrefix}a.doctor_name ILIKE $${qIdx} ORDER BY a.created_at DESC, a.id DESC LIMIT $${branchLimitIdx})
+        UNION
+        (SELECT a.id, a.created_at FROM ai_analyses a JOIN prescriptions p ON p.id = a.prescription_id WHERE ${baseWherePrefix}a.diagnosis ILIKE $${qIdx} ORDER BY a.created_at DESC, a.id DESC LIMIT $${branchLimitIdx})
+        UNION
+        (SELECT DISTINCT a.id, a.created_at FROM ai_analyses a JOIN prescriptions p ON p.id = a.prescription_id JOIN extracted_medicines em ON em.analysis_id = a.id WHERE ${baseWherePrefix}em.generic_name ILIKE $${qIdx} ORDER BY a.created_at DESC, a.id DESC LIMIT $${branchLimitIdx})
+      ),
+      paged AS (
+        SELECT id FROM top_candidates ORDER BY created_at DESC, id DESC LIMIT $${limitIdx} OFFSET $${offsetIdx}
+      )
+      SELECT ${selectColumns}
+      FROM paged pg
+      JOIN ai_analyses a ON a.id = pg.id
+      JOIN prescriptions p ON p.id = a.prescription_id
+      ORDER BY a.created_at DESC, a.id DESC
+    `;
+    listParams = [...values, limit, offset, branchLimit];
+  } else {
+    listQuery = `
+      SELECT ${selectColumns}
+      FROM ai_analyses a
+      JOIN prescriptions p ON p.id = a.prescription_id
+      ${whereClause}
+      ORDER BY a.created_at DESC, a.id DESC
+      LIMIT $${idx} OFFSET $${idx + 1}
+    `;
+    listParams = [...values, limit, offset];
+  }
+  const countQuery = useUnionCount
+    ? `
+      WITH matched AS (
+        SELECT a.id FROM ai_analyses a JOIN prescriptions p ON p.id = a.prescription_id WHERE ${baseWherePrefix}a.patient_name ILIKE $${qIdx}
+        UNION
+        SELECT a.id FROM ai_analyses a JOIN prescriptions p ON p.id = a.prescription_id WHERE ${baseWherePrefix}a.doctor_name ILIKE $${qIdx}
+        UNION
+        SELECT a.id FROM ai_analyses a JOIN prescriptions p ON p.id = a.prescription_id WHERE ${baseWherePrefix}a.diagnosis ILIKE $${qIdx}
+        UNION
+        SELECT a.id FROM ai_analyses a JOIN prescriptions p ON p.id = a.prescription_id JOIN extracted_medicines em ON em.analysis_id = a.id WHERE ${baseWherePrefix}em.generic_name ILIKE $${qIdx}
+      )
+      SELECT COUNT(*)::int AS total FROM matched
+    `
+    : `SELECT COUNT(*)::int AS total FROM ai_analyses a JOIN prescriptions p ON p.id = a.prescription_id ${whereClause}`;
 
   const [rows, count] = await Promise.all([
-    pool.query(listQuery, [...values, limit, offset]),
+    pool.query(listQuery, listParams),
     pool.query(countQuery, values),
   ]);
 
