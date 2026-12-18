@@ -165,7 +165,7 @@ export const uploadPrescription = asyncHandler(async (req, res) => {
         ...auditCtx,
       });
 
-      ocrResult = await runImageOcr(preprocessedPath);
+      ocrResult = await runImageOcr(preprocessedPath, { signal: req.requestSignal });
     } else if (file.mimetype === 'application/pdf') {
       await prescriptionsRepo.updatePrescriptionStatus(prescription.id, 'ocr_running');
 
@@ -175,11 +175,21 @@ export const uploadPrescription = asyncHandler(async (req, res) => {
         ...auditCtx,
       });
 
-      ocrResult = await runPdfExtraction(file.path);
+      ocrResult = await runPdfExtraction(file.path, { signal: req.requestSignal });
     } else {
       throw AppError.unsupportedMedia(
         `Cannot run OCR on mime type: ${file.mimetype}`
       );
+    }
+
+    // Post-abort persistence protection: never persist ocr_complete after
+    // request timeout or client disconnect.
+    if (req.requestSignal?.aborted || req.timedOut) {
+      logger.warn('Prescription OCR completed after request abort — skipping persistence', {
+        prescriptionId: prescription.id,
+        requestId: req.requestId,
+      });
+      return;
     }
 
     // 3. Persist OCR output and the actual engine used.
@@ -204,6 +214,18 @@ export const uploadPrescription = asyncHandler(async (req, res) => {
       ...auditCtx,
     });
   } catch (err) {
+    // Only skip persistence when the caller/route actually aborted.
+    // Upstream OCR_TIMEOUT (before route timeout) should persist ocr_failed
+    // and return a clean response to the still-connected client.
+    if (req.requestSignal?.aborted || req.timedOut) {
+      logger.warn('Prescription OCR aborted — skipping failure persistence', {
+        prescriptionId: prescription.id,
+        requestId: req.requestId,
+        error: err.message,
+      });
+      return;
+    }
+
     logger.error('OCR pipeline failed', {
       prescriptionId: prescription.id,
       error: err.message,

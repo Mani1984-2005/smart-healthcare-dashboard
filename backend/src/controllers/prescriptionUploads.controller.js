@@ -466,7 +466,7 @@ export const createUpload = asyncHandler(async (req, res) => {
       });
       if (!startAudit.ok) auditWarnings.push('OCR_STARTED');
 
-      ocrResult = await runPdfExtraction(file.path);
+      ocrResult = await runPdfExtraction(file.path, { signal: req.requestSignal });
     } else {
       const pre = await preprocessImage(file.path);
       preprocessedPath = pre.preprocessedPath;
@@ -499,13 +499,23 @@ export const createUpload = asyncHandler(async (req, res) => {
       });
       if (!startAudit.ok) auditWarnings.push('OCR_STARTED');
 
-      ocrResult = await runImageOcr(preprocessedPath);
+      ocrResult = await runImageOcr(preprocessedPath, { signal: req.requestSignal });
     }
 
     // Derived (preprocessed) file is safe to remove — the original stays
     // preserved for audit / reprocessing.
     const hadPreprocessed = Boolean(preprocessedPath);
     await cleanupPreprocessed();
+
+    // Post-abort persistence protection: never commit ocr_complete or send a
+    // late response after request timeout or client disconnect.
+    if (req.requestSignal?.aborted || req.timedOut) {
+      logger.warn('Prescription OCR completed after request abort — skipping persistence', {
+        uploadId: upload.id,
+        requestId: req.requestId,
+      });
+      return;
+    }
 
     await updateUpload(upload.id, {
       status: 'ocr_complete',
@@ -599,14 +609,26 @@ export const createUpload = asyncHandler(async (req, res) => {
 
     return res.status(201).json({ success: true, data: payload });
   } catch (err) {
+    await cleanupPreprocessed();
+
+    // Only skip persistence when the caller/route actually aborted.
+    // Upstream OCR_TIMEOUT (before route timeout) should persist ocr_failed
+    // and return a clean response to the still-connected client.
+    if (req.requestSignal?.aborted || req.timedOut) {
+      logger.warn('Prescription OCR aborted — skipping failure persistence', {
+        uploadId: upload.id,
+        requestId: req.requestId,
+        error: err.message,
+      });
+      return;
+    }
+
     logger.error('Prescription OCR pipeline failed', {
       uploadId: upload.id,
       error: err.message,
     });
 
     const safeMessage = sanitizeErrorMessage(err.message);
-
-    await cleanupPreprocessed();
 
     try {
       await updateUpload(upload.id, {

@@ -7,10 +7,118 @@ import { promisify } from 'util';
 import { Blob } from 'node:buffer';
 
 import { env } from '../config/env.js';
+import { createConcurrencyLimiter } from '../utils/concurrencyLimiter.js';
 import { logger } from '../utils/logger.js';
 
 let workerPromise = null;
 const customOcrEngines = new Map();
+
+const ocrLimiter = createConcurrencyLimiter({
+  maxConcurrent: env.maxConcurrentOcr,
+  maxQueueWaitMs: env.maxOcrQueueWaitMs,
+  busyCode: 'OCR_BUSY',
+  busyMessage: 'OCR service is busy. Please retry shortly.',
+});
+
+function createAbortError(message, code = 'OCR_ABORTED') {
+  const err = new Error(message);
+  err.name = 'AbortError';
+  err.code = code;
+  return err;
+}
+
+function throwIfAborted(signal, contextMessage = 'OCR operation aborted') {
+  if (signal?.aborted) {
+    const reasonMsg =
+      signal.reason instanceof Error
+        ? signal.reason.message
+        : typeof signal.reason === 'string' && signal.reason.trim()
+          ? signal.reason
+          : contextMessage;
+    throw createAbortError(reasonMsg, 'OCR_ABORTED');
+  }
+}
+
+export function isAbortError(err) {
+  return Boolean(
+    err &&
+      (err.name === 'AbortError' ||
+        err.name === 'TimeoutError' ||
+        err.code === 'OCR_ABORTED' ||
+        err.code === 'ABORT_ERR')
+  );
+}
+
+/**
+ * Combines an optional caller AbortSignal with an upper-bound timeout signal.
+ * Returns a cleanup callback to avoid leaking timers or event listeners.
+ */
+function combineAbortSignals(callerSignal, timeoutMs) {
+  const controller = new AbortController();
+  let timer = null;
+
+  const abortWith = (err) => {
+    if (!controller.signal.aborted) {
+      controller.abort(err);
+    }
+  };
+
+  const onCallerAbort = () => {
+    const raw = callerSignal?.reason;
+    const reason = isAbortError(raw)
+      ? raw
+      : createAbortError(
+          raw instanceof Error
+            ? raw.message
+            : typeof raw === 'string' && raw.trim()
+              ? raw
+              : 'OCR request aborted by caller',
+          'OCR_ABORTED'
+        );
+    abortWith(reason);
+  };
+
+  if (callerSignal?.aborted) {
+    onCallerAbort();
+  } else if (callerSignal) {
+    callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+
+  if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+    timer = setTimeout(() => {
+      const err = new Error(`PaddleOCR request timed out after ${timeoutMs}ms`);
+      err.name = 'TimeoutError';
+      err.code = 'OCR_TIMEOUT';
+      abortWith(err);
+    }, timeoutMs);
+    timer.unref?.();
+  }
+
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (callerSignal) {
+        callerSignal.removeEventListener('abort', onCallerAbort);
+      }
+    },
+  };
+}
+
+export function getOcrConcurrencyStats() {
+  return ocrLimiter.getStats();
+}
+
+export function __configureOcrConcurrencyForTests({ maxConcurrent, maxQueueWaitMs } = {}) {
+  ocrLimiter.configure({ maxConcurrent, maxQueueWaitMs });
+}
+
+export function resolvePaddleOcrTimeoutMs() {
+  return env.paddleOcrTimeoutMs;
+}
 
 /**
  * Registers a pluggable OCR engine runner for modular engine extensibility.
@@ -54,12 +162,17 @@ async function getWorker() {
   return workerPromise;
 }
 
-async function runTesseractOcr(imagePath) {
+async function runTesseractOcr(imagePath, { signal } = {}) {
+  // Honest cancellation boundary: tesseract.js worker recognize() does not
+  // support reliable mid-page abort, so check before starting and after return.
+  throwIfAborted(signal, 'Tesseract OCR aborted before recognition started');
   const start = Date.now();
   const worker = await getWorker();
+  throwIfAborted(signal, 'Tesseract OCR aborted after worker initialization');
 
   try {
     const { data } = await worker.recognize(imagePath);
+    throwIfAborted(signal, 'Tesseract OCR aborted before returning result');
     const durationMs = Date.now() - start;
 
     const words = Array.isArray(data.words) ? data.words : [];
@@ -110,7 +223,8 @@ async function runTesseractOcr(imagePath) {
 // PaddleOCR fallback (see the test seam below).
 let tesseractRunner = runTesseractOcr;
 
-async function runPaddleOcr(imagePath) {
+async function runPaddleOcr(imagePath, { signal } = {}) {
+  throwIfAborted(signal, 'PaddleOCR aborted before request started');
   const start = Date.now();
 
   if (!env.paddleOcrToken) {
@@ -118,6 +232,7 @@ async function runPaddleOcr(imagePath) {
   }
 
   const imageBuffer = await fs.readFile(imagePath);
+  throwIfAborted(signal, 'PaddleOCR aborted after reading image');
   const formData = new FormData();
 
   // The PaddleOCR service validates the declared content type against the
@@ -137,20 +252,31 @@ async function runPaddleOcr(imagePath) {
     path.basename(imagePath)
   );
 
-  const response = await fetch(`${env.paddleOcrUrl}/ocr`, {
-    method: 'POST',
-    headers: {
-      'X-API-Key': env.paddleOcrToken,
-    },
-    body: formData,
-    signal: AbortSignal.timeout(120000),
-  });
+  const timeoutMs = resolvePaddleOcrTimeoutMs();
+  const { signal: combinedSignal, cleanup } = combineAbortSignals(signal, timeoutMs);
 
-  if (!response.ok) {
-    throw new Error(`PaddleOCR request failed with HTTP ${response.status}`);
+  let response;
+  let result;
+  try {
+    response = await fetch(`${env.paddleOcrUrl}/ocr`, {
+      method: 'POST',
+      headers: {
+        'X-API-Key': env.paddleOcrToken,
+      },
+      body: formData,
+      signal: combinedSignal,
+    });
+
+    if (!response.ok) {
+      throw new Error(`PaddleOCR request failed with HTTP ${response.status}`);
+    }
+
+    result = await response.json();
+  } finally {
+    cleanup();
   }
 
-  const result = await response.json();
+  throwIfAborted(signal, 'PaddleOCR aborted before accepting response');
 
   if (result.success !== true || typeof result.text !== 'string') {
     throw new Error('PaddleOCR returned an invalid response');
@@ -172,37 +298,54 @@ async function runPaddleOcr(imagePath) {
   };
 }
 
-export async function runImageOcr(imagePath) {
-  const engineKey = String(env.ocrEngine || 'tesseract').toLowerCase().trim();
+export async function runImageOcr(imagePath, { signal } = {}) {
+  throwIfAborted(signal, 'OCR aborted before acquiring concurrency slot');
 
-  if (customOcrEngines.has(engineKey)) {
-    return customOcrEngines.get(engineKey)(imagePath);
-  }
+  return ocrLimiter.run(
+    async () => {
+      throwIfAborted(signal, 'OCR aborted before engine dispatch');
+      const engineKey = String(env.ocrEngine || 'tesseract').toLowerCase().trim();
 
-  if (engineKey === 'tesseract') {
-    return tesseractRunner(imagePath);
-  }
+      if (customOcrEngines.has(engineKey)) {
+        return customOcrEngines.get(engineKey)(imagePath, { signal });
+      }
 
-  if (engineKey !== 'paddleocr') {
-    throw new Error(`Unsupported OCR engine: ${env.ocrEngine}`);
-  }
+      if (engineKey === 'tesseract') {
+        return tesseractRunner(imagePath, { signal });
+      }
 
-  try {
-    return await runPaddleOcr(imagePath);
-  } catch (err) {
-    logger.error('PaddleOCR failed', {
-      error: err.message,
-      fallbackEnabled: env.ocrFallbackToTesseract,
-    });
+      if (engineKey !== 'paddleocr') {
+        throw new Error(`Unsupported OCR engine: ${env.ocrEngine}`);
+      }
 
-    if (!env.ocrFallbackToTesseract) {
-      throw err;
-    }
+      try {
+        return await runPaddleOcr(imagePath, { signal });
+      } catch (err) {
+        // Never trigger Tesseract fallback after caller abort or timeout.
+        if (signal?.aborted || isAbortError(err)) {
+          logger.warn('PaddleOCR aborted or timed out — skipping Tesseract fallback', {
+            error: err.message,
+            code: err.code || err.name,
+          });
+          throw err;
+        }
 
-    logger.warn('Using Tesseract fallback');
+        logger.error('PaddleOCR failed', {
+          error: err.message,
+          fallbackEnabled: env.ocrFallbackToTesseract,
+        });
 
-    return tesseractRunner(imagePath);
-  }
+        if (!env.ocrFallbackToTesseract) {
+          throw err;
+        }
+
+        logger.warn('Using Tesseract fallback');
+
+        return tesseractRunner(imagePath, { signal });
+      }
+    },
+    { signal }
+  );
 }
 
 // ---------------------------------------------------------------------
@@ -256,8 +399,14 @@ export async function resolveGhostscriptExecutable() {
   );
 }
 
-async function renderPdfPagesWithGhostscript(pdfPath, maxPages = DEFAULT_MAX_SCANNED_PDF_PAGES) {
+async function renderPdfPagesWithGhostscript(
+  pdfPath,
+  maxPages = DEFAULT_MAX_SCANNED_PDF_PAGES,
+  { signal } = {}
+) {
+  throwIfAborted(signal, 'Ghostscript rendering aborted before launch');
   const gsExe = await resolveGhostscriptExecutable();
+  throwIfAborted(signal, 'Ghostscript rendering aborted after executable lookup');
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'medicare-pdf-ocr-'));
   const outputPattern = path.join(tempDir, 'page-%03d.png');
 
@@ -275,7 +424,7 @@ async function renderPdfPagesWithGhostscript(pdfPath, maxPages = DEFAULT_MAX_SCA
         `-sOutputFile=${outputPattern}`,
         pdfPath,
       ],
-      { timeout: 60000, maxBuffer: 10 * 1024 * 1024 }
+      { timeout: 60000, maxBuffer: 10 * 1024 * 1024, signal }
     );
 
     const files = (await fs.readdir(tempDir))
@@ -304,11 +453,13 @@ export function __setPdfPageRendererForTests(renderer) {
 
 export async function runPdfExtraction(
   pdfPath,
-  { ocrScannedPages = true, maxPages = DEFAULT_MAX_SCANNED_PDF_PAGES } = {}
+  { ocrScannedPages = true, maxPages = DEFAULT_MAX_SCANNED_PDF_PAGES, signal } = {}
 ) {
+  throwIfAborted(signal, 'PDF extraction aborted before reading file');
   const start = Date.now();
   const pdfParse = (await import('pdf-parse')).default;
   const rawBuffer = await fs.readFile(pdfPath);
+  throwIfAborted(signal, 'PDF extraction aborted after reading file');
   // Copy into a dedicated zero-offset Uint8Array so pdf.js v1.10.100 never
   // reads unrelated bytes from Node's shared Buffer.poolSize slab on small PDFs.
   const buffer = Uint8Array.from(rawBuffer);
@@ -395,8 +546,12 @@ export async function runPdfExtraction(
 
   let rendered;
   try {
-    rendered = await pdfPageRenderer(pdfPath, maxPages);
+    throwIfAborted(signal, 'Scanned PDF rendering aborted before launch');
+    rendered = await pdfPageRenderer(pdfPath, maxPages, { signal });
   } catch (renderErr) {
+    if (signal?.aborted || isAbortError(renderErr)) {
+      throw renderErr;
+    }
     logger.error('Scanned PDF page rendering failed', { error: renderErr.message });
     throw new Error(
       `Scanned/image-only PDF detected, but page rendering failed: ${renderErr.message}`
@@ -414,7 +569,8 @@ export async function runPdfExtraction(
     const confidences = [];
 
     for (let i = 0; i < pageImagePaths.length; i++) {
-      const pageResult = await runImageOcr(pageImagePaths[i]);
+      throwIfAborted(signal, `Scanned PDF OCR aborted before page ${i + 1}`);
+      const pageResult = await runImageOcr(pageImagePaths[i], { signal });
       if (pageResult.engine) enginesUsed.add(pageResult.engine);
       if (typeof pageResult.confidence === 'number') {
         confidences.push(pageResult.confidence);

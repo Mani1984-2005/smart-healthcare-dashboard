@@ -1,4 +1,6 @@
 import crypto from 'crypto';
+import { env } from '../config/env.js';
+import { getOcrConcurrencyStats } from '../services/ocr.service.js';
 import { logger } from '../utils/logger.js';
 
 const SAFE_REQUEST_ID_RE = /^[A-Za-z0-9._-]{8,64}$/;
@@ -60,6 +62,7 @@ export function getOperationalMetrics() {
     totalRequests: metrics.totalRequests,
     totalErrors4xx: metrics.totalErrors4xx,
     totalErrors5xx: metrics.totalErrors5xx,
+    ocrConcurrency: getOcrConcurrencyStats(),
     routes,
   };
 }
@@ -80,16 +83,29 @@ export function requestContextMiddleware(req, res, next) {
   const isLongOcrRoute =
     req.originalUrl.startsWith('/api/prescription-uploads') ||
     req.originalUrl.startsWith('/api/prescriptions/upload');
-  const defaultTimeout = Number(process.env.REQUEST_TIMEOUT_MS || 30000);
   const timeoutMs = isLongOcrRoute
-    ? Math.max(defaultTimeout, 90000)
-    : Math.max(2000, Number.isFinite(defaultTimeout) ? defaultTimeout : 30000);
+    ? env.ocrRouteTimeoutMs
+    : env.requestTimeoutMs;
+
+  const abortController = new AbortController();
+  req.abortController = abortController;
+  // Use `req.requestSignal` (not `req.signal`) to avoid colliding with
+  // Node.js v24's built-in read-only `IncomingMessage.prototype.signal`,
+  // which reflects the request body stream rather than response lifecycle.
+  req.requestSignal = abortController.signal;
+
+  const abortRequest = (reason) => {
+    if (!abortController.signal.aborted) {
+      const err = reason instanceof Error ? reason : new Error(String(reason || 'REQUEST_ABORTED'));
+      err.name = 'AbortError';
+      abortController.abort(err);
+    }
+  };
 
   let timedOut = false;
   // Guard against double-response / write-after-timeout: once the timeout
-  // response has been issued, late handler writes are ignored. Full
-  // cancellation of in-flight DB/OCR work is out of scope (documented in
-  // MODULE_1_FINAL_REMEDIATION_REPORT.md).
+  // response has been issued, late handler writes are ignored. Downstream
+  // services receive `req.signal` for cooperative / HTTP / Ghostscript abort.
   const originalJson = res.json.bind(res);
   const originalSend = res.send.bind(res);
   res.json = (...args) => {
@@ -105,6 +121,7 @@ export function requestContextMiddleware(req, res, next) {
     if (res.headersSent || res.writableEnded) return;
     req.timedOut = true;
     res.locals.timedOut = true;
+    abortRequest(new Error('REQUEST_TIMEOUT'));
     logger.warn('HTTP request timed out', {
       requestId,
       method: req.method,
@@ -138,6 +155,14 @@ export function requestContextMiddleware(req, res, next) {
 
   res.on('close', () => {
     clearTimeout(timer);
+    if (!res.writableEnded) {
+      abortRequest(new Error('CLIENT_DISCONNECT'));
+      logger.warn('HTTP client disconnected before response completed', {
+        requestId,
+        method: req.method,
+        path: normalizeRouteGroup(req.originalUrl),
+      });
+    }
   });
 
   next();

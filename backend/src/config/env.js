@@ -144,6 +144,44 @@ export const env = {
     false
   ),
 
+  // M5 Option B — Request & OCR timeout alignment and bounded concurrency.
+  // Dynamic getters allow tests and runtime env overrides to take effect cleanly.
+  get requestTimeoutMs() {
+    const raw = Number(process.env.REQUEST_TIMEOUT_MS || 30000);
+    return Math.max(2000, Number.isFinite(raw) ? raw : 30000);
+  },
+
+  get ocrRouteTimeoutMs() {
+    const explicit = process.env.OCR_ROUTE_TIMEOUT_MS;
+    if (explicit !== undefined && String(explicit).trim() !== '') {
+      const raw = Number(explicit);
+      if (Number.isFinite(raw) && raw > 0) {
+        return Math.max(10000, raw);
+      }
+    }
+    return Math.max(this.requestTimeoutMs, 90000);
+  },
+
+  get paddleOcrTimeoutMs() {
+    const routeTimeout = this.ocrRouteTimeoutMs;
+    const raw = Number(process.env.PADDLEOCR_TIMEOUT_MS || 80000);
+    const requested = Number.isFinite(raw) && raw > 0 ? raw : 80000;
+    // Always keep PaddleOCR timeout strictly shorter than the OCR route timeout
+    // with >= 5 s headroom for response handling and cleanup.
+    const maxAllowed = Math.max(1000, routeTimeout - 5000);
+    return Math.min(requested, maxAllowed);
+  },
+
+  get maxConcurrentOcr() {
+    const raw = Number(process.env.MAX_CONCURRENT_OCR || 2);
+    return Math.max(1, Number.isFinite(raw) ? Math.floor(raw) : 2);
+  },
+
+  get maxOcrQueueWaitMs() {
+    const raw = Number(process.env.MAX_OCR_QUEUE_WAIT_MS || 15000);
+    return Math.max(100, Number.isFinite(raw) ? Math.floor(raw) : 15000);
+  },
+
   get isProd() {
     return isProductionEnv();
   },
