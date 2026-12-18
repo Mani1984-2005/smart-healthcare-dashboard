@@ -24,7 +24,7 @@
 - **Transactions:** shared `beginTransaction` / `commitTransaction` / `rollbackTransaction` helpers in `backend/src/db/transaction.js`.
 - **Schema migrations:** `backend/src/db/schemaFiles.js` is the single ordered source shared by `db/migrate.js` (external PostgreSQL) and the embedded PGlite bootstrap. A PGlite vs. disposable PostgreSQL parity check matched 392 columns, 129 indexes, and 367 constraints.
 - **API prefixes:** canonical billing prefix `/api/billing` with `/api/invoices` retained as a documented alias; canonical identity prefix `/api/rbac` with `/api/auth` retained as a documented alias. Both alias pairs are mounted and rate-limited.
-- **Duplicate/legacy artifacts:** `backend/schema_enterprise.sql` duplicates `backend/src/db/schema_enterprise.sql`; stray root artifact cleanup and legacy stack removal were intentionally **not** performed without explicit approval (see final remediation report).
+- **Duplicate/legacy artifacts:** Duplicate `backend/schema_enterprise.sql` has been removed (L6; canonical `backend/src/db/schema_enterprise.sql` preserved). Legacy stack (H5) and `metadata.json`/`firebase-blueprint.json`/`firestore.rules` remain retained per owner decision (see `MODULE_1_APPROVED_IMPLEMENTATION_PLANS.md`).
 
 ## 4. Contract Summary
 
