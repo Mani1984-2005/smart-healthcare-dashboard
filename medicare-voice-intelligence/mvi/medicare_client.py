@@ -133,11 +133,7 @@ class MediCareClient:
         if response.is_success:
             return payload
 
-        err_msg = str(
-            payload.get("message")
-            or payload.get("error")
-            or f"Backend error ({response.status_code})"
-        )
+        err_msg = self._extract_error_message(payload, response.status_code)
         if response.status_code in (401, 403):
             raise MediCareAuthError(err_msg, status_code=response.status_code)
         if response.status_code == 404:
@@ -150,6 +146,25 @@ class MediCareClient:
             raise MediCareConnectionError(err_msg, status_code=response.status_code)
 
         raise MediCareBackendError(err_msg, status_code=response.status_code)
+
+    @staticmethod
+    def _extract_error_message(payload: dict[str, Any], status_code: int) -> str:
+        """Extract a human-readable message from both flat and structured error envelopes."""
+        error = payload.get("error")
+        if isinstance(error, dict):
+            message = error.get("message")
+            code = error.get("code")
+            if message and code:
+                return f"{message} ({code})"
+            if message:
+                return str(message)
+            if code:
+                return f"Backend error ({status_code}): {code}"
+        elif error:
+            return str(error)
+        if payload.get("message"):
+            return str(payload["message"])
+        return f"Backend error ({status_code})"
 
     # ------------------------------------------------------------------
     # Verified existing MediCare Pro endpoints

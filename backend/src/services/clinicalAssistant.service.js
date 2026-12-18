@@ -121,11 +121,11 @@ function getProviderEntry() {
   return { name, provider };
 }
 
-export async function startSession({ prescriptionId, patientId, startedBy }) {
-  return sessionsRepo.createSession({ prescriptionId, patientId, startedBy });
+export async function startSession({ prescriptionId, patientId, startedBy, hospitalId = null }) {
+  return sessionsRepo.createSession({ prescriptionId, patientId, startedBy, hospitalId });
 }
 
-export async function ask({ sessionId, question, context = {}, askedBy }) {
+export async function ask({ sessionId, question, context = {}, askedBy, hospitalId = null }) {
   const validated = validateClinicalAiInput({ question, context });
 
   let session = sessionId ? await sessionsRepo.findSession(sessionId) : null;
@@ -134,6 +134,7 @@ export async function ask({ sessionId, question, context = {}, askedBy }) {
       prescriptionId: validated.context.prescriptionId,
       patientId: validated.context.patientId,
       startedBy: askedBy,
+      hospitalId,
     });
   }
 

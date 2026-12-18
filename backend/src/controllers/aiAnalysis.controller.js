@@ -5,6 +5,12 @@ import { logger } from '../utils/logger.js';
 import { recordAudit, auditContextFromRequest } from '../services/audit.service.js';
 import { assertPrescriptionAccess, assertTenantOwnership, resolveTenantListContext } from '../services/tenantGuard.service.js';
 import { runAiAnalysis } from '../services/aiAnalysis.service.js';
+import * as aiAnalysisRepo from '../repositories/aiAnalysis.repository.js';
+import {
+  beginTransaction,
+  commitTransaction,
+  rollbackTransaction,
+} from '../db/transaction.js';
 
 /**
  * POST /api/prescriptions/:id/analyze
@@ -17,11 +23,10 @@ export const analyzePrescription = asyncHandler(async (req, res) => {
   const { knownAllergies = [] } = req.body || {};
   const auditCtx = auditContextFromRequest(req);
 
-  const rxResult = await pool.query(`SELECT * FROM prescriptions WHERE id = $1`, [id]);
-  if (rxResult.rows.length === 0) {
+  const prescription = await aiAnalysisRepo.findPrescriptionForAnalysis(id);
+  if (!prescription) {
     throw AppError.notFound('Prescription not found');
   }
-  const prescription = rxResult.rows[0];
   resolveTenantListContext(req);
   assertTenantOwnership(req, prescription, 'prescription record');
 
@@ -42,117 +47,38 @@ export const analyzePrescription = asyncHandler(async (req, res) => {
   try {
     analysis = runAiAnalysis({ rawOcrText: prescription.raw_ocr_text, patientAllergies: knownAllergies });
 
-    await client.query('BEGIN');
+    await beginTransaction(client);
 
     // One analysis per prescription — replace any previous run.
-    const upsert = await client.query(
-      `INSERT INTO ai_analyses (
-         prescription_id, patient_name, patient_name_confidence, doctor_name, doctor_name_confidence,
-         diagnosis, diagnosis_confidence, summary, overall_confidence, risk_level,
-         medicines_count, interactions_count, duplicates_count, allergy_warnings_count,
-         contraindications_count, high_risk_count, analysis_version, known_allergies_input
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
-       ON CONFLICT (prescription_id) DO UPDATE SET
-         patient_name = EXCLUDED.patient_name,
-         patient_name_confidence = EXCLUDED.patient_name_confidence,
-         doctor_name = EXCLUDED.doctor_name,
-         doctor_name_confidence = EXCLUDED.doctor_name_confidence,
-         diagnosis = EXCLUDED.diagnosis,
-         diagnosis_confidence = EXCLUDED.diagnosis_confidence,
-         summary = EXCLUDED.summary,
-         overall_confidence = EXCLUDED.overall_confidence,
-         risk_level = EXCLUDED.risk_level,
-         medicines_count = EXCLUDED.medicines_count,
-         interactions_count = EXCLUDED.interactions_count,
-         duplicates_count = EXCLUDED.duplicates_count,
-         allergy_warnings_count = EXCLUDED.allergy_warnings_count,
-         contraindications_count = EXCLUDED.contraindications_count,
-         high_risk_count = EXCLUDED.high_risk_count,
-         analysis_version = EXCLUDED.analysis_version,
-         known_allergies_input = EXCLUDED.known_allergies_input,
-         updated_at = now()
-       RETURNING *`,
-      [
-        id,
-        analysis.patientName,
-        analysis.patientNameConfidence,
-        analysis.doctorName,
-        analysis.doctorNameConfidence,
-        analysis.diagnosis,
-        analysis.diagnosisConfidence,
-        analysis.summary,
-        analysis.overallConfidence,
-        analysis.riskLevel,
-        analysis.medicines.length,
-        analysis.interactions.length,
-        analysis.duplicates.length,
-        analysis.allergyWarnings.length,
-        analysis.contraindications.length,
-        analysis.highRiskMedicines.length,
-        analysis.version,
-        knownAllergies,
-      ]
+    const analysisRow = await aiAnalysisRepo.upsertAnalysis(
+      analysis,
+      { prescriptionId: id, knownAllergies },
+      client
     );
-    const analysisRow = upsert.rows[0];
     analysisId = analysisRow.id;
 
     // Clear previous child rows for a clean re-analysis
-    await client.query(`DELETE FROM extracted_medicines WHERE analysis_id = $1`, [analysisId]);
-    await client.query(`DELETE FROM drug_interactions_detected WHERE analysis_id = $1`, [analysisId]);
-    await client.query(`DELETE FROM duplicate_medicine_flags WHERE analysis_id = $1`, [analysisId]);
-    await client.query(`DELETE FROM allergy_warnings WHERE analysis_id = $1`, [analysisId]);
-    await client.query(`DELETE FROM contraindication_flags WHERE analysis_id = $1`, [analysisId]);
+    await aiAnalysisRepo.clearAnalysisChildren(analysisId, client);
 
     for (const med of analysis.medicines) {
-      await client.query(
-        `INSERT INTO extracted_medicines (
-           analysis_id, raw_text, medicine_key, generic_name, matched_as, match_kind, category,
-           dosage, dosage_amount, dosage_unit, frequency, frequency_code, duration, duration_days,
-           route, is_high_risk, is_controlled, allergy_class, confidence
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
-        [
-          analysisId, med.rawText, med.medicineId, med.genericName, med.matchedAs, med.matchKind, med.category,
-          med.dosage, med.dosageAmount, med.dosageUnit, med.frequency, med.frequencyCode, med.duration, med.durationDays,
-          med.route, med.isHighRisk, med.isControlled, med.allergyClass, med.confidence,
-        ]
-      );
+      await aiAnalysisRepo.insertExtractedMedicine(analysisId, med, client);
     }
-
     for (const inter of analysis.interactions) {
-      await client.query(
-        `INSERT INTO drug_interactions_detected (analysis_id, medicine_a, medicine_b, severity, description)
-         VALUES ($1,$2,$3,$4,$5)`,
-        [analysisId, inter.medicineA, inter.medicineB, inter.severity, inter.description]
-      );
+      await aiAnalysisRepo.insertInteraction(analysisId, inter, client);
     }
-
     for (const dup of analysis.duplicates) {
-      await client.query(
-        `INSERT INTO duplicate_medicine_flags (analysis_id, medicine_name, occurrence_count)
-         VALUES ($1,$2,$3)`,
-        [analysisId, dup.medicineName, dup.occurrenceCount]
-      );
+      await aiAnalysisRepo.insertDuplicateFlag(analysisId, dup, client);
     }
-
     for (const warn of analysis.allergyWarnings) {
-      await client.query(
-        `INSERT INTO allergy_warnings (analysis_id, medicine_name, allergy_class, matched_allergy, severity, description)
-         VALUES ($1,$2,$3,$4,$5,$6)`,
-        [analysisId, warn.medicineName, warn.allergyClass, warn.matchedAllergy, warn.severity, warn.description]
-      );
+      await aiAnalysisRepo.insertAllergyWarning(analysisId, warn, client);
     }
-
     for (const flag of analysis.contraindications) {
-      await client.query(
-        `INSERT INTO contraindication_flags (analysis_id, medicine_name, condition, severity, description)
-         VALUES ($1,$2,$3,$4,$5)`,
-        [analysisId, flag.medicineName, flag.condition, flag.severity, flag.description]
-      );
+      await aiAnalysisRepo.insertContraindicationFlag(analysisId, flag, client);
     }
 
-    await client.query('COMMIT');
+    await commitTransaction(client);
   } catch (err) {
-    await client.query('ROLLBACK');
+    await rollbackTransaction(client);
     logger.error('AI analysis failed', { prescriptionId: id, error: err.message });
     client.release();
     await recordAudit({ prescriptionId: id, action: 'AI_ANALYSIS_FAILED', details: { error: err.message }, ...auditCtx });
@@ -183,14 +109,14 @@ export const getPrescriptionAnalysis = asyncHandler(async (req, res) => {
   const { id } = req.params;
   await assertPrescriptionAccess(req, id, 'prescription analysis');
 
-  const analysisResult = await pool.query(`SELECT id FROM ai_analyses WHERE prescription_id = $1`, [id]);
-  if (analysisResult.rows.length === 0) {
+  const analysisId = await aiAnalysisRepo.findAnalysisIdByPrescription(id);
+  if (!analysisId) {
     throw AppError.notFound('No AI analysis found for this prescription yet. Run analysis first.');
   }
 
   await recordAudit({ prescriptionId: id, action: 'ANALYSIS_VIEWED', ...auditContextFromRequest(req) });
 
-  res.json({ success: true, data: await serializeFullAnalysis(analysisResult.rows[0].id) });
+  res.json({ success: true, data: await serializeFullAnalysis(analysisId) });
 });
 
 // ---------------------------------------------------------------------
@@ -198,16 +124,14 @@ export const getPrescriptionAnalysis = asyncHandler(async (req, res) => {
 // ---------------------------------------------------------------------
 
 async function serializeFullAnalysis(analysisId) {
-  const [analysisRes, medsRes, interRes, dupRes, allergyRes, contraRes] = await Promise.all([
-    pool.query(`SELECT * FROM ai_analyses WHERE id = $1`, [analysisId]),
-    pool.query(`SELECT * FROM extracted_medicines WHERE analysis_id = $1 ORDER BY confidence DESC`, [analysisId]),
-    pool.query(`SELECT * FROM drug_interactions_detected WHERE analysis_id = $1`, [analysisId]),
-    pool.query(`SELECT * FROM duplicate_medicine_flags WHERE analysis_id = $1`, [analysisId]),
-    pool.query(`SELECT * FROM allergy_warnings WHERE analysis_id = $1`, [analysisId]),
-    pool.query(`SELECT * FROM contraindication_flags WHERE analysis_id = $1`, [analysisId]),
-  ]);
-
-  const a = analysisRes.rows[0];
+  const {
+    analysis: a,
+    medicines,
+    interactions,
+    duplicates,
+    allergyWarnings,
+    contraindications,
+  } = await aiAnalysisRepo.findFullAnalysisById(analysisId);
 
   return {
     id: a.id,
@@ -225,20 +149,20 @@ async function serializeFullAnalysis(analysisId) {
     knownAllergiesInput: a.known_allergies_input || [],
     createdAt: a.created_at,
     updatedAt: a.updated_at,
-    medicines: medsRes.rows.map(serializeMedicine),
-    interactions: interRes.rows.map(serializeInteraction),
-    duplicates: dupRes.rows.map((r) => ({
+    medicines: medicines.map(serializeMedicine),
+    interactions: interactions.map(serializeInteraction),
+    duplicates: duplicates.map((r) => ({
       medicineName: r.medicine_name,
       occurrenceCount: r.occurrence_count,
     })),
-    allergyWarnings: allergyRes.rows.map((r) => ({
+    allergyWarnings: allergyWarnings.map((r) => ({
       medicineName: r.medicine_name,
       allergyClass: r.allergy_class,
       matchedAllergy: r.matched_allergy,
       severity: r.severity,
       description: r.description,
     })),
-    contraindications: contraRes.rows.map((r) => ({
+    contraindications: contraindications.map((r) => ({
       medicineName: r.medicine_name,
       condition: r.condition,
       severity: r.severity,

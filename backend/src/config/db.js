@@ -6,21 +6,14 @@ import pkg from 'pg';
 import { env, isProductionEnv } from './env.js';
 import { logger } from '../utils/logger.js';
 import { wrapDatabaseOperation } from '../utils/dbError.js';
+import { STANDARD_SCHEMA_FILES } from '../db/schemaFiles.js';
 
 const { Pool } = pkg;
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DB_SCHEMA_DIR = path.resolve(__dirname, '../db');
 const DEFAULT_PGLITE_DATA_DIR = path.resolve(__dirname, '../../.pgdata');
 
-const SCHEMA_FILES = [
-  'schema.sql',
-  'schema_ai.sql',
-  'schema_enterprise.sql',
-  'schema_workflow.sql',
-  'ocr_schema.sql',
-  'schema_multitenant.sql',
-  'schema_appointments.sql',
-];
+const SCHEMA_FILES = STANDARD_SCHEMA_FILES;
 
 /**
  * Evaluates external PostgreSQL / PGlite selection dynamically from current env.

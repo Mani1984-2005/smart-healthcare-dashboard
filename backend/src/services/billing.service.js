@@ -1,5 +1,10 @@
 import pool from '../config/db.js';
 import { AppError } from '../utils/AppError.js';
+import {
+  beginTransaction,
+  commitTransaction,
+  rollbackTransaction,
+} from '../db/transaction.js';
 import * as billingRepo from '../repositories/billing.repository.js';
 import * as patientsRepo from '../repositories/patients.repository.js';
 import * as pharmacyRepo from '../repositories/pharmacy.repository.js';
@@ -13,9 +18,8 @@ const DEFAULT_TAX_RATE = 0; // overridable per-invoice; kept explicit rather tha
  * `force` is passed — re-running otherwise returns the existing invoice.
  */
 export async function generateInvoiceForPrescription(prescriptionId, { taxRate = DEFAULT_TAX_RATE, dueInDays = 30, force = false } = {}) {
-  const rxRes = await pool.query(`SELECT * FROM prescriptions WHERE id = $1`, [prescriptionId]);
-  if (rxRes.rows.length === 0) throw AppError.notFound('Prescription not found');
-  const prescription = rxRes.rows[0];
+  const prescription = await billingRepo.findPrescriptionForBilling(prescriptionId);
+  if (!prescription) throw AppError.notFound('Prescription not found');
 
   if (!prescription.patient_id) {
     throw AppError.conflict('Prescription is not linked to a patient yet. Link it before billing.');
@@ -30,7 +34,7 @@ export async function generateInvoiceForPrescription(prescriptionId, { taxRate =
 
   const client = await pool.connect();
   try {
-    await client.query('BEGIN');
+    await beginTransaction(client);
 
     const invoiceNumber = await billingRepo.nextInvoiceNumber(client);
     const lineItemDrafts = [];
@@ -76,6 +80,7 @@ export async function generateInvoiceForPrescription(prescriptionId, { taxRate =
         totalAmount: total,
         dueDate,
         notes: null,
+        hospitalId: prescription.hospital_id ?? null,
       },
       client
     );
@@ -89,10 +94,10 @@ export async function generateInvoiceForPrescription(prescriptionId, { taxRate =
       lineItems.push(li);
     }
 
-    await client.query('COMMIT');
+    await commitTransaction(client);
     return { invoice, lineItems, reused: false };
   } catch (err) {
-    await client.query('ROLLBACK');
+    await rollbackTransaction(client);
     throw err;
   } finally {
     client.release();
@@ -100,7 +105,7 @@ export async function generateInvoiceForPrescription(prescriptionId, { taxRate =
 }
 
 export async function getInvoice(id) {
-  const invoice = await billingRepo.findInvoiceById(id);
+  const invoice = await billingRepo.findInvoiceByIdWithPatient(id);
   if (!invoice) throw AppError.notFound('Invoice not found');
   const lineItems = await billingRepo.findLineItemsByInvoice(id);
   return { invoice, lineItems };
@@ -110,6 +115,94 @@ export async function listPatientInvoices(patientId) {
   const patient = await patientsRepo.findPatientById(patientId);
   if (!patient) throw AppError.notFound('Patient not found');
   return billingRepo.listInvoicesByPatient(patientId);
+}
+
+export async function listInvoices(filters) {
+  const result = await billingRepo.listInvoices(filters);
+  return {
+    invoices: result.rows.map((row) => serializeInvoice(row)),
+    total: result.total,
+  };
+}
+
+export async function getBillingSummary(filters) {
+  const row = await billingRepo.summarizeInvoices(filters);
+  const collected = Number(row.collected);
+  const outstanding = Number(row.outstanding);
+  const billed = Number(row.billed);
+  const collectionRate = billed > 0 ? Number(((collected / billed) * 100).toFixed(1)) : 0;
+  return {
+    collected,
+    collectedDelta: 0,
+    outstanding,
+    outstandingDelta: 0,
+    collectionRate,
+    collectionRateDelta: 0,
+    avgDaysToPay: Number(row.avg_days_to_pay),
+    avgDaysToPayDelta: 0,
+    billed,
+    invoiceCount: Number(row.invoice_count),
+    currency: 'USD',
+  };
+}
+
+export async function createInvoice(input, { hospitalId = null } = {}) {
+  const patient = await patientsRepo.findPatientById(input.patientId);
+  if (!patient) throw AppError.notFound('Patient not found');
+
+  const lineDrafts = input.lineItems.map((item) => {
+    const quantity = Number(item.quantity);
+    const unitPrice = Number(item.unitPrice);
+    return {
+      itemType: item.itemType || 'other',
+      referenceId: item.referenceId ?? null,
+      description: item.description.trim(),
+      quantity,
+      unitPrice,
+      amount: Number((quantity * unitPrice).toFixed(2)),
+    };
+  });
+  const subtotal = Number(lineDrafts.reduce((sum, li) => sum + li.amount, 0).toFixed(2));
+  const discountAmount = Math.min(subtotal, Number(input.discountAmount ?? 0));
+  const taxable = subtotal - discountAmount;
+  const taxRate = Number(input.taxRate ?? 0);
+  const taxAmount = Number((taxable * taxRate).toFixed(2));
+  const totalAmount = Number((taxable + taxAmount).toFixed(2));
+
+  const client = await pool.connect();
+  try {
+    await beginTransaction(client);
+    const invoiceNumber = await billingRepo.nextInvoiceNumber(client);
+    const invoice = await billingRepo.insertInvoice(
+      {
+        invoiceNumber,
+        patientId: input.patientId,
+        prescriptionId: input.prescriptionId ?? null,
+        status: input.status || 'pending',
+        currency: input.currency || 'USD',
+        subtotalAmount: subtotal,
+        taxRate,
+        taxAmount,
+        discountAmount,
+        totalAmount,
+        dueDate: input.dueDate ?? null,
+        notes: input.notes ?? null,
+        hospitalId: hospitalId ?? patient.hospital_id ?? null,
+      },
+      client
+    );
+    const lineItems = [];
+    for (const draft of lineDrafts) {
+      lineItems.push(await billingRepo.insertLineItem({ invoiceId: invoice.id, ...draft }, client));
+    }
+    await commitTransaction(client);
+    return { invoice: { ...invoice, patient_name: patient.full_name, patient_mrn: patient.mrn }, lineItems };
+  } catch (err) {
+    await rollbackTransaction(client);
+    throw err;
+  } finally {
+    client.release();
+  }
 }
 
 export async function updateInvoiceStatus(id, { status, amountPaid }) {
@@ -136,6 +229,8 @@ export function serializeInvoice(invoice, lineItems = []) {
     id: invoice.id,
     invoiceNumber: invoice.invoice_number,
     patientId: invoice.patient_id,
+    patientName: invoice.patient_name ?? null,
+    patientMrn: invoice.patient_mrn ?? null,
     prescriptionId: invoice.prescription_id,
     status: invoice.status,
     currency: invoice.currency,

@@ -1,5 +1,9 @@
 const LEVELS = { error: 0, warn: 1, info: 2, debug: 3 };
-const CURRENT_LEVEL = LEVELS[process.env.LOG_LEVEL] ?? LEVELS.info;
+
+function currentLevel() {
+  const raw = String(process.env.LOG_LEVEL || '').trim().toLowerCase();
+  return LEVELS[raw] ?? LEVELS.info;
+}
 
 const SENSITIVE_KEY_PATTERN =
   /(password|passwd|secret|token|authorization|cookie|apikey|api_key|private_key|credential|ssn|aadhaar|dob|dateofbirth|date_of_birth|phone|email|address|patientname|patient_name)/i;
@@ -49,7 +53,7 @@ function format(level, message, meta) {
 }
 
 function log(level, message, meta = {}) {
-  if (LEVELS[level] > CURRENT_LEVEL) return;
+  if (LEVELS[level] > currentLevel()) return;
   const line = format(level, message, meta);
   if (level === 'error') console.error(line);
   else if (level === 'warn') console.warn(line);

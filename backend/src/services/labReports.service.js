@@ -3,11 +3,16 @@ import * as labRepo from '../repositories/labReports.repository.js';
 import * as patientsRepo from '../repositories/patients.repository.js';
 import { correlateLabWithMedicines } from '../data/labCorrelationRules.js';
 
-export async function createLabReport(input) {
+export async function createLabReport(input, { hospitalId = null } = {}) {
   const patient = await patientsRepo.findPatientById(input.patientId);
   if (!patient) throw AppError.notFound('Patient not found');
 
-  const report = await labRepo.insertLabReport(input);
+  const report = await labRepo.insertLabReport({
+    ...input,
+    abnormalFlag: input.abnormalFlag || 'normal',
+    reportDate: input.reportDate || new Date().toISOString().slice(0, 10),
+    hospitalId: hospitalId ?? patient.hospital_id ?? null,
+  });
 
   // If this lab result is tied to a prescription, cross-check it against
   // that prescription's already-extracted medicines for safety flags.

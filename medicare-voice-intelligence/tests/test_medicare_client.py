@@ -126,3 +126,34 @@ async def test_medicare_client_error_mapping() -> None:
             await client._request("GET", "/down")
         with pytest.raises(MediCareConnectionError, match="timed out"):
             await client._request("GET", "/timeout")
+
+
+@pytest.mark.anyio
+async def test_medicare_client_structured_error_envelope_and_patient_filter() -> None:
+    captured: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        if request.url.path == "/api/prescriptions":
+            return httpx.Response(200, json={"success": True, "data": []})
+        if request.url.path == "/api/patients/pat-1":
+            return httpx.Response(
+                403,
+                json={
+                    "success": False,
+                    "error": {
+                        "code": "FORBIDDEN",
+                        "message": "Forbidden: cross-patient access denied.",
+                    },
+                },
+            )
+        return httpx.Response(404, json={"success": False, "message": "Not found"})
+
+    async with MediCareClient(MVIConfig(), transport=httpx.MockTransport(handler)) as client:
+        await client.list_prescriptions(token="tok-123", patient_id="pat-1")
+        assert dict(captured[0].url.params) == {"patientId": "pat-1"}
+
+        with pytest.raises(MediCareAuthError) as exc_info:
+            await client.get_patient("pat-1", token="tok-123")
+        assert "cross-patient access denied" in str(exc_info.value)
+        assert "FORBIDDEN" in str(exc_info.value)

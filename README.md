@@ -25,6 +25,15 @@ concerns (auth, RBAC, approvals, notifications) wired in via
 this keeps Part 1/2 domain code (OCR, AI analysis) free of a hard dependency
 on Part 3B's enterprise workflow layer (Dependency Inversion / Open-Closed).
 
+Module 1 remediation enforced this boundary: controllers and services contain
+no direct SQL (audited by `backend/tests/module1CodeQualityRemediation.test.js`);
+domain SQL lives in `backend/src/repositories/`, shared transactions in
+`backend/src/db/transaction.js`, and only documented infrastructure services
+(`audit`, `tenantGuard`, `tokenRevocation`) are allowlisted. The app is split
+into `src/app.js` (express app) and `src/server.js` (startup, validation,
+graceful shutdown). The authoritative endpoint inventory and contracts are in
+[`docs/API.md`](docs/API.md).
+
 ## Component inventory
 
 | Layer | Capability |
@@ -48,6 +57,27 @@ Frontend: http://localhost:8080 · Backend health check: `GET /api/health`
 See [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) for staging/production
 deployment, [`docs/OPERATIONS.md`](docs/OPERATIONS.md) for
 monitoring/runbooks, and [`docs/API.md`](docs/API.md) for the REST surface.
+
+## Validation
+
+```bash
+# Backend (default: isolated in-memory PGlite; never targets live medicare_pro)
+cd backend && npm test
+
+# Disposable PostgreSQL integration checks (must point to a non-medicare_pro DB)
+TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:55432/medicare_module1_test \
+  node --import ./tests/helpers/testEnv.js --test --test-concurrency=1 \
+  tests/appointments.test.js tests/phase1IntegrationHardening.test.js
+
+# Frontend tests, lint, and production build
+npm test && npm run lint && npm run build
+
+# Canonical MVI test suite (requires its Python dependencies)
+cd medicare-voice-intelligence && python -m pytest
+```
+
+Module 1 remediation evidence and explicit exceptions are recorded in
+[`MODULE_1_FINAL_REMEDIATION_REPORT.md`](MODULE_1_FINAL_REMEDIATION_REPORT.md).
 
 ## Regulatory & compliance note
 

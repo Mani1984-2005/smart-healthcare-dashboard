@@ -40,23 +40,27 @@ export async function registerBarcode({ barcode, itemKey, displayName }) {
  * DB — this makes revocation trivial (regenerate the token) which matters
  * more than being able to verify offline for this use case.
  */
-export async function lookupQr(qrToken, scannedBy) {
+export async function lookupQr(qrToken, scannedBy, { authorize } = {}) {
   const patient = await scannerRepo.findPatientByQrToken(qrToken);
   if (patient) {
+    const resolved = { entityType: 'patient', entity: patient };
+    if (authorize) await authorize(resolved);
     await scannerRepo.insertScanEvent({
       scanType: 'qr', codeValue: qrToken, resolvedEntityType: 'patient', resolvedEntityId: patient.id,
       scannedBy, wasSuccessful: true,
     });
-    return { entityType: 'patient', entity: patient };
+    return resolved;
   }
 
   const prescription = await scannerRepo.findPrescriptionByQrToken(qrToken);
   if (prescription) {
+    const resolved = { entityType: 'prescription', entity: prescription };
+    if (authorize) await authorize(resolved);
     await scannerRepo.insertScanEvent({
       scanType: 'qr', codeValue: qrToken, resolvedEntityType: 'prescription', resolvedEntityId: prescription.id,
       scannedBy, wasSuccessful: true,
     });
-    return { entityType: 'prescription', entity: prescription };
+    return resolved;
   }
 
   await scannerRepo.insertScanEvent({ scanType: 'qr', codeValue: qrToken, scannedBy, wasSuccessful: false });

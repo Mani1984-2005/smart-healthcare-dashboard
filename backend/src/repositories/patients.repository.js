@@ -73,7 +73,7 @@ export async function findPatientByMrn(mrn, client = pool) {
 }
 
 export async function listPatients(
-  { search, isActive, hospitalId = null, isPlatformAdmin = false, strictTenantIsolation = false, limit, offset },
+  { search, isActive, hospitalId = null, isPlatformAdmin = false, patientId = null, strictTenantIsolation = false, limit, offset },
   client = pool
 ) {
   const conditions = [];
@@ -86,6 +86,10 @@ export async function listPatients(
   if (isActive !== undefined) {
     params.push(isActive);
     conditions.push(`is_active = $${params.length}`);
+  }
+  if (patientId) {
+    params.push(String(patientId));
+    conditions.push(`id::text = $${params.length}`);
   }
   if (!isPlatformAdmin && hospitalId) {
     params.push(hospitalId);
@@ -110,6 +114,11 @@ export async function listPatients(
     params.slice(0, -2)
   );
   return { rows, total: countRes.rows[0].total };
+}
+
+export async function prescriptionExists(prescriptionId, client = pool) {
+  const { rows } = await client.query(`SELECT id FROM prescriptions WHERE id = $1`, [prescriptionId]);
+  return rows.length > 0;
 }
 
 export async function linkPrescriptionToPatient(prescriptionId, patientId, client = pool) {

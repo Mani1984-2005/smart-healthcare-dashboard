@@ -23,9 +23,9 @@ function keyFor(entityType, action) {
   return `${entityType}:${action}`;
 }
 
-export async function createRequest({ entityType, entityId, action, requestedBy, requiredRole, payload, reason }) {
+export async function createRequest({ entityType, entityId, action, requestedBy, requiredRole, payload, reason, hospitalId = null }) {
   const request = await approvalRepo.insertApprovalRequest({
-    entityType, entityId, action, requestedBy, requiredRole, payload, reason,
+    entityType, entityId, action, requestedBy, requiredRole, payload, reason, hospitalId,
   });
 
   await approvalRepo.insertAction({ approvalRequestId: request.id, actorId: requestedBy, action: 'submitted', note: reason });
@@ -35,7 +35,12 @@ export async function createRequest({ entityType, entityId, action, requestedBy,
   // for approval" via the version-history endpoints.
   try {
     await versioningService.recordVersion({
-      entityType, entityId, payload: payload || {}, changedBy: requestedBy, changeReason: `approval_requested:${action}`,
+      entityType,
+      entityId,
+      payload: payload || {},
+      changedBy: requestedBy,
+      changeReason: `approval_requested:${action}`,
+      hospitalId,
     });
   } catch (err) {
     logger.warn('Failed to snapshot version on approval request', { error: err.message });
@@ -45,7 +50,11 @@ export async function createRequest({ entityType, entityId, action, requestedBy,
 }
 
 export async function getQueue(filters) {
-  return approvalRepo.listQueue(filters);
+  const [requests, total] = await Promise.all([
+    approvalRepo.listQueue(filters),
+    approvalRepo.countQueue(filters),
+  ]);
+  return { requests, total };
 }
 
 export async function getRequest(id) {

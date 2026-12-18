@@ -1,42 +1,100 @@
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { AppError } from '../utils/AppError.js';
 import { recordAudit, auditContextFromRequest } from '../services/audit.service.js';
-import { assertTenantOwnership } from '../services/tenantGuard.service.js';
+import {
+  assertTenantOwnership,
+  assertPrescriptionAccess,
+  isPatientScopedCaller,
+  requireVerifiedPatientId,
+  resolveTenantListContext,
+} from '../services/tenantGuard.service.js';
 import * as billingService from '../services/billing.service.js';
 import { assertPatientTenantAccess } from '../services/patients.service.js';
 
-const STAFF_ROLES = new Set([
-  'platform_admin',
-  'hospital_admin',
-  'admin',
-  'doctor',
-  'nurse',
-  'pharmacist',
-  'lab_technician',
-  'radiologist',
-  'billing_clerk',
-  'billing_staff',
-  'receptionist',
-  'auditor',
-  'system',
-]);
-
-function isPatientScopedCaller(req) {
-  const roles = req?.roles;
-  if (!Array.isArray(roles) || roles.length === 0) return true;
-  return !roles.some((r) => STAFF_ROLES.has(String(r).toLowerCase()));
-}
-
-function requireVerifiedPatientId(req) {
-  const pid = req?.user?.patientId ?? req?.user?.patient_id ?? null;
-  if (pid === null || pid === undefined || String(pid).trim() === '') {
-    throw new AppError('Forbidden: verified patient identity is required.', 403, 'FORBIDDEN');
+function resolveInvoiceScope(req, requestedPatientId) {
+  const tenant = resolveTenantListContext(req);
+  if (isPatientScopedCaller(req)) {
+    const verifiedPatientId = requireVerifiedPatientId(req);
+    if (requestedPatientId && String(requestedPatientId) !== verifiedPatientId) {
+      throw new AppError('Forbidden: patients cannot access another patient\'s invoices.', 403, 'FORBIDDEN');
+    }
+    return { ...tenant, patientId: verifiedPatientId };
   }
-  return String(pid).trim();
+  return { ...tenant, patientId: requestedPatientId || null };
 }
+
+export const listInvoices = asyncHandler(async (req, res) => {
+  const scope = resolveInvoiceScope(req, req.query?.patientId);
+  if (scope.patientId && !isPatientScopedCaller(req)) {
+    await assertPatientTenantAccess(req, scope.patientId);
+  }
+  const { page, limit } = req.pagination;
+  const result = await billingService.listInvoices({
+    hospitalId: scope.hospitalId,
+    platformAdmin: scope.platformAdmin,
+    strictMode: scope.strictMode,
+    patientId: scope.patientId,
+    status: req.query?.status || null,
+    search: req.query?.search || null,
+    limit,
+    offset: (page - 1) * limit,
+  });
+  res.json({
+    success: true,
+    data: result.invoices,
+    pagination: {
+      page,
+      limit,
+      total: result.total,
+      totalPages: Math.ceil(result.total / limit),
+    },
+  });
+});
+
+export const getBillingSummary = asyncHandler(async (req, res) => {
+  const scope = resolveInvoiceScope(req, req.query?.patientId);
+  if (scope.patientId && !isPatientScopedCaller(req)) {
+    await assertPatientTenantAccess(req, scope.patientId);
+  }
+  const summary = await billingService.getBillingSummary({
+    hospitalId: scope.hospitalId,
+    platformAdmin: scope.platformAdmin,
+    strictMode: scope.strictMode,
+    patientId: scope.patientId,
+  });
+  res.json({ success: true, data: summary });
+});
+
+export const createInvoice = asyncHandler(async (req, res) => {
+  if (isPatientScopedCaller(req)) {
+    throw new AppError('Forbidden: patients cannot create invoices.', 403, 'FORBIDDEN');
+  }
+  const body = req.body;
+  const patient = await assertPatientTenantAccess(req, body.patientId);
+  if (body.prescriptionId) {
+    const prescription = await assertPrescriptionAccess(req, body.prescriptionId, 'prescription');
+    if (prescription.patient_id && String(prescription.patient_id) !== String(patient.id)) {
+      throw new AppError('"prescriptionId" does not belong to the specified patient.', 400, 'BAD_REQUEST');
+    }
+  }
+  const tenant = resolveTenantListContext(req);
+  const hospitalId = tenant.hospitalId
+    || (tenant.platformAdmin ? body.hospitalId || body.hospital_id || null : null)
+    || patient.hospital_id
+    || null;
+  const { invoice, lineItems } = await billingService.createInvoice(body, { hospitalId });
+  await recordAudit({
+    prescriptionId: invoice.prescription_id,
+    action: 'INVOICE_CREATED',
+    details: { invoiceId: invoice.id, invoiceNumber: invoice.invoice_number, total: invoice.total_amount },
+    ...auditContextFromRequest(req),
+  });
+  res.status(201).json({ success: true, data: billingService.serializeInvoice(invoice, lineItems) });
+});
 
 export const generateInvoice = asyncHandler(async (req, res) => {
   const { id: prescriptionId } = req.params;
+  await assertPrescriptionAccess(req, prescriptionId, 'prescription record');
   const { taxRate, dueInDays, force } = req.body || {};
   const { invoice, lineItems, reused } = await billingService.generateInvoiceForPrescription(prescriptionId, {
     taxRate: taxRate !== undefined ? Number(taxRate) : undefined,

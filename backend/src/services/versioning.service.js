@@ -10,10 +10,12 @@ import * as versioningRepo from '../repositories/versioning.repository.js';
  * to domain logic (single-responsibility) and reusable across modules
  * (open/closed: new entity types need zero changes here).
  */
-export async function recordVersion({ entityType, entityId, payload, changedBy, changeReason }) {
+export async function recordVersion({ entityType, entityId, payload, changedBy, changeReason, hospitalId = null }) {
   if (!entityType || !entityId) throw AppError.badRequest('"entityType" and "entityId" are required to record a version.');
   const versionNumber = await versioningRepo.nextVersionNumber(entityType, entityId);
-  return versioningRepo.insertVersion({ entityType, entityId, versionNumber, payload, changedBy, changeReason });
+  return versioningRepo.insertVersion({
+    entityType, entityId, versionNumber, payload, changedBy, changeReason, hospitalId,
+  });
 }
 
 export async function getHistory(entityType, entityId) {
@@ -53,11 +55,11 @@ export function diffVersions(versionA, versionB) {
  * intent, so a domain controller can apply it and the audit trail always
  * shows *why* the current state changed.
  */
-export async function prepareRestore(entityType, entityId, versionNumber, restoredBy) {
+export async function prepareRestore(entityType, entityId, versionNumber, restoredBy, hospitalId = null) {
   const version = await getVersion(entityType, entityId, versionNumber);
   const restoreVersion = await recordVersion({
     entityType, entityId, payload: version.payload, changedBy: restoredBy,
-    changeReason: `restored_from_version_${versionNumber}`,
+    changeReason: `restored_from_version_${versionNumber}`, hospitalId,
   });
   return { payload: version.payload, versionRecord: restoreVersion };
 }

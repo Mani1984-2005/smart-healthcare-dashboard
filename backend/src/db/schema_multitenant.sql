@@ -52,6 +52,15 @@ ALTER TABLE IF EXISTS lab_reports
 ALTER TABLE IF EXISTS audit_logs
   ADD COLUMN IF NOT EXISTS hospital_id UUID REFERENCES hospitals(id) ON DELETE SET NULL;
 
+ALTER TABLE IF EXISTS clinical_assistant_sessions
+  ADD COLUMN IF NOT EXISTS hospital_id UUID REFERENCES hospitals(id) ON DELETE RESTRICT;
+
+ALTER TABLE IF EXISTS approval_requests
+  ADD COLUMN IF NOT EXISTS hospital_id UUID REFERENCES hospitals(id) ON DELETE RESTRICT;
+
+ALTER TABLE IF EXISTS entity_versions
+  ADD COLUMN IF NOT EXISTS hospital_id UUID REFERENCES hospitals(id) ON DELETE RESTRICT;
+
 -- 3. Tenant-scoping indexes for predictable multi-hospital query performance
 CREATE INDEX IF NOT EXISTS idx_users_hospital_id                ON users (hospital_id);
 CREATE INDEX IF NOT EXISTS idx_patients_hospital_id             ON patients (hospital_id, is_active, created_at DESC);
@@ -90,6 +99,7 @@ ON CONFLICT DO NOTHING;
 ALTER TYPE audit_action ADD VALUE IF NOT EXISTS 'USER_LOGGED_OUT';
 ALTER TYPE audit_action ADD VALUE IF NOT EXISTS 'PATIENT_EXPORTED';
 ALTER TYPE audit_action ADD VALUE IF NOT EXISTS 'PRESCRIPTION_EXPORTED';
+ALTER TYPE audit_action ADD VALUE IF NOT EXISTS 'PATIENT_DELETED';
 
 -- 5. Revoked tokens persistence table (for multi-replica JWT revocation)
 CREATE TABLE IF NOT EXISTS revoked_tokens (

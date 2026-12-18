@@ -10,9 +10,17 @@ export async function nextVersionNumber(entityType, entityId, client = pool) {
 
 export async function insertVersion(data, client = pool) {
   const { rows } = await client.query(
-    `INSERT INTO entity_versions (entity_type, entity_id, version_number, payload, changed_by, change_reason)
-     VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
-    [data.entityType, data.entityId, data.versionNumber, JSON.stringify(data.payload || {}), data.changedBy || null, data.changeReason || null]
+    `INSERT INTO entity_versions (entity_type, entity_id, version_number, payload, changed_by, change_reason, hospital_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+    [
+      data.entityType,
+      data.entityId,
+      data.versionNumber,
+      JSON.stringify(data.payload || {}),
+      data.changedBy || null,
+      data.changeReason || null,
+      data.hospitalId || null,
+    ]
   );
   return rows[0];
 }

@@ -5,6 +5,7 @@
 // zero patient names, zero raw clinical documents in logs).
 
 import { asyncHandler } from '../utils/asyncHandler.js';
+import { AppError } from '../utils/AppError.js';
 import { logger } from '../utils/logger.js';
 import {
   getMedGemmaStatus,
@@ -13,6 +14,25 @@ import {
 } from '../services/medgemma.service.js';
 import { retrieveClinicalEvidence } from '../services/medgemmaEvidence.service.js';
 import { buildSafeMedGemmaAuditMeta } from '../services/medgemmaSafety.service.js';
+import * as prescriptionUploadsService from '../services/prescriptionUploads.service.js';
+import {
+  assertPatientSelfScope,
+  assertPrescriptionAccess,
+  assertTenantOwnership,
+} from '../services/tenantGuard.service.js';
+import { assertPatientTenantAccess } from '../services/patients.service.js';
+
+async function assertContextAccess(req, body) {
+  const ctx = body?.context && typeof body.context === 'object' ? body.context : {};
+  const patientId = ctx.patientId ?? body?.patientId ?? null;
+  const prescriptionId = ctx.prescriptionId ?? body?.prescriptionId ?? null;
+  if (patientId) {
+    await assertPatientTenantAccess(req, patientId);
+  }
+  if (prescriptionId) {
+    await assertPrescriptionAccess(req, prescriptionId, 'prescription record');
+  }
+}
 
 function attachAbortController(req) {
   const controller = new AbortController();
@@ -34,6 +54,7 @@ export const getStatus = asyncHandler(async (req, res) => {
 
 export const queryMedGemma = asyncHandler(async (req, res) => {
   const abortController = attachAbortController(req);
+  await assertContextAccess(req, req.body);
   const result = await runMedGemmaClinicalQuery({
     payload: req.body || {},
     roles: req.roles || [],
@@ -67,6 +88,7 @@ export const analyzeDocument = asyncHandler(async (req, res) => {
   const abortController = attachAbortController(req);
   const body = req.body || {};
   const taskType = body.taskType || 'document_summary';
+  await assertContextAccess(req, body);
 
   const result = await runMedGemmaClinicalQuery({
     payload: {
@@ -104,6 +126,13 @@ export const analyzeOcrUpload = asyncHandler(async (req, res) => {
   const abortController = attachAbortController(req);
   const { uploadId } = req.params;
   const { question, knownAllergies, diagnosisText } = req.body || {};
+
+  const upload = await prescriptionUploadsService.getUploadById(uploadId);
+  if (!upload) {
+    throw AppError.notFound('Prescription OCR upload not found.');
+  }
+  assertTenantOwnership(req, upload, 'prescription OCR upload');
+  assertPatientSelfScope(req, upload.patient_id, 'prescription OCR upload');
 
   const result = await analyzeExistingOcrUpload({
     uploadId,

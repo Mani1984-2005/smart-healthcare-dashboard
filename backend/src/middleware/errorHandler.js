@@ -58,6 +58,12 @@ export function notFoundHandler(req, res, next) {
 // Central error handler — must be registered last
 // eslint-disable-next-line no-unused-vars
 export function errorHandler(err, req, res, next) {
+  // If a response was already sent (e.g., timeout 504 or streaming response),
+  // delegate to Express's default handler instead of attempting a second write.
+  if (res.headersSent) {
+    return next(err);
+  }
+
   const isProd = isProductionEnv();
   let error = err;
 
@@ -71,8 +77,10 @@ export function errorHandler(err, req, res, next) {
   }
 
   // Normalize PostgreSQL constraint/input errors (omit internal constraint names in production)
+  // 23505 unique violation -> 409 Conflict; 23503 foreign-key violation -> 400 Bad Request;
+  // 22P02 invalid text representation -> 400 Bad Request.
   if (err?.code === '23505') {
-    error = AppError.badRequest(
+    error = AppError.conflict(
       'Duplicate record detected',
       isProd ? undefined : { constraint: err.constraint }
     );

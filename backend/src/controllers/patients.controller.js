@@ -1,6 +1,12 @@
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { recordAudit, auditContextFromRequest } from '../services/audit.service.js';
-import { assertTenantOwnership, isPlatformAdmin } from '../services/tenantGuard.service.js';
+import {
+  assertPrescriptionAccess,
+  assertTenantOwnership,
+  isPatientScopedCaller,
+  isPlatformAdmin,
+  requireVerifiedPatientId,
+} from '../services/tenantGuard.service.js';
 import { AppError } from '../utils/AppError.js';
 import * as patientsService from '../services/patients.service.js';
 import {
@@ -60,8 +66,17 @@ export const createPatient = asyncHandler(async (req, res) => {
   res.status(201).json({ success: true, data: patientsService.serializePatient(patient) });
 });
 
+function assertPatientSelfAccess(req, patientId) {
+  if (!isPatientScopedCaller(req)) return;
+  const verifiedPatientId = requireVerifiedPatientId(req);
+  if (String(patientId) !== verifiedPatientId) {
+    throw new AppError('Forbidden: you are not authorized to access this patient record.', 403, 'FORBIDDEN');
+  }
+}
+
 export const updatePatient = asyncHandler(async (req, res) => {
   const existing = await patientsService.getPatient(req.params.id);
+  assertPatientSelfAccess(req, existing.id);
   assertTenantOwnership(req, existing, 'patient record');
   const patient = await patientsService.updatePatient(req.params.id, req.body);
   await recordAudit({
@@ -75,11 +90,12 @@ export const updatePatient = asyncHandler(async (req, res) => {
 
 export const deletePatient = asyncHandler(async (req, res) => {
   const existing = await patientsService.getPatient(req.params.id);
+  assertPatientSelfAccess(req, existing.id);
   assertTenantOwnership(req, existing, 'patient record');
   const patient = await patientsService.deactivatePatient(req.params.id);
   await recordAudit({
     userId: req.user?.id,
-    action: 'PATIENT_UPDATED',
+    action: 'PATIENT_DELETED',
     details: { patientId: patient.id, deactivated: true },
     ...auditContextFromRequest(req),
   });
@@ -88,6 +104,7 @@ export const deletePatient = asyncHandler(async (req, res) => {
 
 export const getPatient = asyncHandler(async (req, res) => {
   const patient = await patientsService.getPatient(req.params.id);
+  assertPatientSelfAccess(req, patient.id);
   assertTenantOwnership(req, patient, 'patient record');
   await recordAudit({
     userId: req.user?.id,
@@ -116,11 +133,13 @@ export const listPatients = asyncHandler(async (req, res) => {
     throw new AppError('Access denied: hospital tenant context is required.', 403, 'CROSS_TENANT_ACCESS');
   }
 
+  const patientId = isPatientScopedCaller(req) ? requireVerifiedPatientId(req) : undefined;
   const result = await patientsService.listPatients({
     search,
     isActive: resolvedIsActive,
     hospitalId: authHospitalId,
     isPlatformAdmin: platformAdmin,
+    patientId,
     page,
     limit,
   });
@@ -149,11 +168,13 @@ export const exportPatients = asyncHandler(async (req, res) => {
     throw new AppError('Access denied: hospital tenant context is required.', 403, 'CROSS_TENANT_ACCESS');
   }
 
+  const patientId = isPatientScopedCaller(req) ? requireVerifiedPatientId(req) : undefined;
   const result = await patientsService.listPatients({
     search,
     isActive: resolvedIsActive,
     hospitalId: authHospitalId,
     isPlatformAdmin: platformAdmin,
+    patientId,
     page: 1,
     limit: MAX_EXPORT_RECORDS,
   });
@@ -185,6 +206,8 @@ export const exportPatients = asyncHandler(async (req, res) => {
 export const linkPrescriptionToPatient = asyncHandler(async (req, res) => {
   const { id: prescriptionId } = req.params;
   const { patientId } = req.body;
+  await assertPrescriptionAccess(req, prescriptionId, 'prescription record');
+  await patientsService.assertPatientTenantAccess(req, patientId);
   const result = await patientsService.linkPrescription(prescriptionId, patientId);
   await recordAudit({
     userId: req.user?.id,

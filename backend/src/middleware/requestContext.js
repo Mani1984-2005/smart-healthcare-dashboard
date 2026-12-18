@@ -86,23 +86,46 @@ export function requestContextMiddleware(req, res, next) {
     : Math.max(2000, Number.isFinite(defaultTimeout) ? defaultTimeout : 30000);
 
   let timedOut = false;
+  // Guard against double-response / write-after-timeout: once the timeout
+  // response has been issued, late handler writes are ignored. Full
+  // cancellation of in-flight DB/OCR work is out of scope (documented in
+  // MODULE_1_FINAL_REMEDIATION_REPORT.md).
+  const originalJson = res.json.bind(res);
+  const originalSend = res.send.bind(res);
+  res.json = (...args) => {
+    if (timedOut || req.timedOut || res.headersSent) return res;
+    return originalJson(...args);
+  };
+  res.send = (...args) => {
+    if (timedOut || req.timedOut || res.headersSent) return res;
+    return originalSend(...args);
+  };
+
   const timer = setTimeout(() => {
-    if (res.headersSent) return;
-    timedOut = true;
+    if (res.headersSent || res.writableEnded) return;
+    req.timedOut = true;
+    res.locals.timedOut = true;
     logger.warn('HTTP request timed out', {
       requestId,
       method: req.method,
       path: normalizeRouteGroup(req.originalUrl),
       timeoutMs,
     });
-    res.status(504).json({
-      success: false,
-      error: {
-        code: 'GATEWAY_TIMEOUT',
-        message: 'The request timed out before the server could complete processing.',
-        requestId,
-      },
-    });
+    res.status(504);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    // Use the original send with a serialized string: res.json internally calls
+    // this.send(), which is guarded and would drop the timeout response itself.
+    originalSend(
+      JSON.stringify({
+        success: false,
+        error: {
+          code: 'GATEWAY_TIMEOUT',
+          message: 'The request timed out before the server could complete processing.',
+          requestId,
+        },
+      })
+    );
+    timedOut = true;
   }, timeoutMs);
   timer.unref?.();
 

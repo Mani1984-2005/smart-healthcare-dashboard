@@ -7,6 +7,7 @@ import {
   validatePatientCreate,
   validatePatientUpdate,
   validatePagination,
+  validateTimelineQuery,
 } from '../middleware/validate.js';
 import {
   createPatient,
@@ -34,6 +35,6 @@ router.delete('/:id', requirePermission(PERMISSIONS.PATIENT_WRITE), validateEnti
 // Cross-module views scoped to a patient (Lab, Billing, Timeline integrations)
 router.get('/:patientId/lab-reports', requirePermission(PERMISSIONS.PATIENT_READ), validateEntityIdParam('patientId', { allowInt: true, allowUuid: true }), validatePagination, listPatientLabReports);
 router.get('/:patientId/invoices', requirePermission(PERMISSIONS.BILLING_READ), validateEntityIdParam('patientId', { allowInt: true, allowUuid: true }), listPatientInvoices);
-router.get('/:patientId/timeline', requirePermission(PERMISSIONS.PATIENT_READ), validateEntityIdParam('patientId', { allowInt: true, allowUuid: true }), getPatientTimeline);
+router.get('/:patientId/timeline', requirePermission(PERMISSIONS.PATIENT_READ), validateEntityIdParam('patientId', { allowInt: true, allowUuid: true }), validateTimelineQuery, getPatientTimeline);
 
 export default router;

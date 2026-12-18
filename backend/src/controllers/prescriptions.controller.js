@@ -2,8 +2,8 @@
 import fs from 'fs';
 import fsPromises from 'fs/promises';
 import path from 'path';
-import pool from '../config/db.js';
 import { UPLOAD_ROOT_DIR } from '../middleware/upload.js';
+import * as prescriptionsRepo from '../repositories/prescriptions.repository.js';
 import { AppError } from '../utils/AppError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { logger } from '../utils/logger.js';
@@ -111,26 +111,17 @@ export const uploadPrescription = asyncHandler(async (req, res) => {
     ? req.body?.hospitalId || req.body?.hospital_id || null
     : null;
 
-  const insertResult = await pool.query(
-    `INSERT INTO prescriptions
-      (user_id, original_filename, stored_filename, file_path, file_size_bytes,
-       mime_type, upload_source, checksum_sha256, status, hospital_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'uploaded', $9)
-     RETURNING *`,
-    [
-      actorUserId,
-      file.originalname,
-      file.filename,
-      file.path,
-      file.size,
-      file.mimetype,
-      uploadSource,
-      checksum,
-      effectiveHospitalId,
-    ]
-  );
-
-  let prescription = insertResult.rows[0];
+  let prescription = await prescriptionsRepo.insertPrescription({
+    userId: actorUserId,
+    originalFilename: file.originalname,
+    storedFilename: file.filename,
+    filePath: file.path,
+    fileSizeBytes: file.size,
+    mimeType: file.mimetype,
+    uploadSource,
+    checksum,
+    hospitalId: effectiveHospitalId,
+  });
 
   await recordAudit({
     userId: actorUserId,
@@ -147,10 +138,7 @@ export const uploadPrescription = asyncHandler(async (req, res) => {
 
   // 2. Preprocessing + OCR pipeline.
   try {
-    await pool.query(
-      `UPDATE prescriptions SET status = 'preprocessing' WHERE id = $1`,
-      [prescription.id]
-    );
+    await prescriptionsRepo.updatePrescriptionStatus(prescription.id, 'preprocessing');
 
     let ocrResult;
     let preprocessedPath = null;
@@ -165,20 +153,11 @@ export const uploadPrescription = asyncHandler(async (req, res) => {
         height: pre.height,
       };
 
-      await pool.query(
-        `UPDATE prescriptions SET
-           status = 'ocr_running',
-           preprocessed_path = $2,
-           image_width = $3,
-           image_height = $4
-         WHERE id = $1`,
-        [
-          prescription.id,
-          preprocessedPath,
-          dimensions.width,
-          dimensions.height,
-        ]
-      );
+      await prescriptionsRepo.markOcrRunningForImage(prescription.id, {
+        preprocessedPath,
+        width: dimensions.width,
+        height: dimensions.height,
+      });
 
       await recordAudit({
         prescriptionId: prescription.id,
@@ -188,10 +167,7 @@ export const uploadPrescription = asyncHandler(async (req, res) => {
 
       ocrResult = await runImageOcr(preprocessedPath);
     } else if (file.mimetype === 'application/pdf') {
-      await pool.query(
-        `UPDATE prescriptions SET status = 'ocr_running' WHERE id = $1`,
-        [prescription.id]
-      );
+      await prescriptionsRepo.updatePrescriptionStatus(prescription.id, 'ocr_running');
 
       await recordAudit({
         prescriptionId: prescription.id,
@@ -207,27 +183,13 @@ export const uploadPrescription = asyncHandler(async (req, res) => {
     }
 
     // 3. Persist OCR output and the actual engine used.
-    const updateResult = await pool.query(
-      `UPDATE prescriptions SET
-         status = 'ocr_complete',
-         raw_ocr_text = $2,
-         ocr_confidence = $3,
-         ocr_duration_ms = $4,
-         ocr_language = $5,
-         ocr_engine = $6
-       WHERE id = $1
-       RETURNING *`,
-      [
-        prescription.id,
-        ocrResult.text,
-        ocrResult.confidence,
-        ocrResult.durationMs,
-        process.env.OCR_LANG || 'eng',
-        ocrResult.engine,
-      ]
-    );
-
-    prescription = updateResult.rows[0];
+    prescription = await prescriptionsRepo.markOcrComplete(prescription.id, {
+      text: ocrResult.text,
+      confidence: ocrResult.confidence,
+      durationMs: ocrResult.durationMs,
+      language: process.env.OCR_LANG || 'eng',
+      engine: ocrResult.engine,
+    });
 
     // 4. Record engine information in the audit trail.
     await recordAudit({
@@ -247,17 +209,7 @@ export const uploadPrescription = asyncHandler(async (req, res) => {
       error: err.message,
     });
 
-    const failResult = await pool.query(
-      `UPDATE prescriptions SET
-         status = 'ocr_failed',
-         ocr_engine = NULL,
-         error_message = $2
-       WHERE id = $1
-       RETURNING *`,
-      [prescription.id, err.message]
-    );
-
-    prescription = failResult.rows[0];
+    prescription = await prescriptionsRepo.markOcrFailed(prescription.id, err.message);
 
     await recordAudit({
       prescriptionId: prescription.id,
@@ -286,36 +238,26 @@ export const listPrescriptions = asyncHandler(async (req, res) => {
   const { page, limit, offset } = req.pagination;
   const { hospitalId, platformAdmin, strictMode } = resolveTenantListContext(req);
 
-  const conditions = [];
-  const params = [];
+  let patientId = null;
   if (isPatientScopedCaller(req)) {
     const verifiedPatientId = requireVerifiedPatientId(req);
-    params.push(verifiedPatientId);
-    conditions.push(`patient_id = $${params.length}`);
+    const requestedPatientId = req.query.patientId ? String(req.query.patientId).trim() : null;
+    if (requestedPatientId && requestedPatientId !== verifiedPatientId) {
+      throw new AppError('Forbidden: patients cannot access another patient\'s prescriptions.', 403, 'FORBIDDEN');
+    }
+    patientId = verifiedPatientId;
+  } else if (req.query.patientId) {
+    patientId = String(req.query.patientId).trim();
   }
-  if (!platformAdmin && hospitalId) {
-    params.push(hospitalId);
-    conditions.push(
-      strictMode
-        ? `hospital_id = $${params.length}`
-        : `(hospital_id = $${params.length} OR hospital_id IS NULL)`
-    );
-  }
-  const whereSql = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
 
-  const [rows, count] = await Promise.all([
-    pool.query(
-      `SELECT * FROM prescriptions
-       ${whereSql}
-       ORDER BY created_at DESC
-       LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
-      [...params, limit, offset]
-    ),
-    pool.query(
-      `SELECT COUNT(*)::int AS total FROM prescriptions ${whereSql}`,
-      params
-    ),
-  ]);
+  const { rows, total } = await prescriptionsRepo.listPrescriptions({
+    patientId,
+    hospitalId,
+    platformAdmin,
+    strictMode,
+    limit,
+    offset,
+  });
 
   await recordAudit({
     action: 'PRESCRIPTION_LIST_VIEWED',
@@ -324,12 +266,12 @@ export const listPrescriptions = asyncHandler(async (req, res) => {
 
   res.json({
     success: true,
-    data: rows.rows.map(serializePrescription),
+    data: rows.map(serializePrescription),
     pagination: {
       page,
       limit,
-      total: count.rows[0].total,
-      totalPages: Math.ceil(count.rows[0].total / limit),
+      total,
+      totalPages: Math.ceil(total / limit),
     },
   });
 });
@@ -342,32 +284,17 @@ export const exportPrescriptions = asyncHandler(async (req, res) => {
   const format = resolveExportFormat(req.query.format || 'csv');
   const { hospitalId, platformAdmin, strictMode } = resolveTenantListContext(req);
 
-  const conditions = [];
-  const params = [];
-  if (isPatientScopedCaller(req)) {
-    const verifiedPatientId = requireVerifiedPatientId(req);
-    params.push(verifiedPatientId);
-    conditions.push(`patient_id = $${params.length}`);
-  }
-  if (!platformAdmin && hospitalId) {
-    params.push(hospitalId);
-    conditions.push(
-      strictMode
-        ? `hospital_id = $${params.length}`
-        : `(hospital_id = $${params.length} OR hospital_id IS NULL)`
-    );
-  }
-  const whereSql = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+  const patientId = isPatientScopedCaller(req) ? requireVerifiedPatientId(req) : null;
 
-  const rows = await pool.query(
-    `SELECT * FROM prescriptions
-     ${whereSql}
-     ORDER BY created_at DESC
-     LIMIT $${params.length + 1}`,
-    [...params, MAX_EXPORT_RECORDS]
-  );
+  const rows = await prescriptionsRepo.exportPrescriptions({
+    patientId,
+    hospitalId,
+    platformAdmin,
+    strictMode,
+    maxRecords: MAX_EXPORT_RECORDS,
+  });
 
-  const records = rows.rows.map(serializePrescription);
+  const records = rows.map(serializePrescription);
 
   await recordAudit({
     userId: req.user?.id,
@@ -400,20 +327,16 @@ export const getPrescription = asyncHandler(async (req, res) => {
   const patientScoped = isPatientScopedCaller(req);
   const verifiedPatientId = patientScoped ? requireVerifiedPatientId(req) : null;
 
-  const result = await pool.query(
-    `SELECT * FROM prescriptions WHERE id = $1`,
-    [id]
-  );
+  const row = await prescriptionsRepo.findPrescriptionById(id);
 
   if (patientScoped) {
-    const row = result.rows[0];
     if (!row || row.patient_id === null || row.patient_id === undefined || String(row.patient_id) !== verifiedPatientId) {
       throw new AppError('Forbidden: you are not authorized to access this prescription.', 403, 'FORBIDDEN');
     }
-  } else if (result.rows.length === 0) {
+  } else if (!row) {
     throw AppError.notFound('Prescription not found');
   }
-  assertTenantOwnership(req, result.rows[0], 'prescription record');
+  assertTenantOwnership(req, row, 'prescription record');
 
   await recordAudit({
     prescriptionId: id,
@@ -423,7 +346,7 @@ export const getPrescription = asyncHandler(async (req, res) => {
 
   res.json({
     success: true,
-    data: serializePrescription(result.rows[0]),
+    data: serializePrescription(row),
   });
 });
 
@@ -434,22 +357,15 @@ export const getPrescription = asyncHandler(async (req, res) => {
 export const deletePrescription = asyncHandler(async (req, res) => {
   const { id } = req.params;
 
-  const result = await pool.query(
-    `SELECT * FROM prescriptions WHERE id = $1`,
-    [id]
-  );
+  const record = await prescriptionsRepo.findPrescriptionById(id);
 
-  if (result.rows.length === 0) {
+  if (!record) {
     throw AppError.notFound('Prescription not found');
   }
 
-  const record = result.rows[0];
   assertTenantOwnership(req, record, 'prescription record');
 
-  await pool.query(
-    `DELETE FROM prescriptions WHERE id = $1`,
-    [id]
-  );
+  await prescriptionsRepo.deletePrescriptionById(id);
 
   await safeDelete(record.file_path);
 
@@ -481,28 +397,21 @@ export const getPrescriptionAuditTrail = asyncHandler(async (req, res) => {
   const patientScoped = isPatientScopedCaller(req);
   const verifiedPatientId = patientScoped ? requireVerifiedPatientId(req) : null;
 
-  const existing = await pool.query(`SELECT id, patient_id, hospital_id FROM prescriptions WHERE id = $1`, [id]);
+  const existing = await prescriptionsRepo.findPrescriptionAuthorizationMeta(id);
   if (patientScoped) {
-    const row = existing.rows[0];
-    if (!row || row.patient_id === null || row.patient_id === undefined || String(row.patient_id) !== verifiedPatientId) {
+    if (!existing || existing.patient_id === null || existing.patient_id === undefined || String(existing.patient_id) !== verifiedPatientId) {
       throw new AppError('Forbidden: you are not authorized to access this prescription audit trail.', 403, 'FORBIDDEN');
     }
-  } else if (existing.rows.length === 0) {
+  } else if (!existing) {
     throw AppError.notFound('Prescription not found');
   }
-  assertTenantOwnership(req, existing.rows[0], 'prescription audit trail');
+  assertTenantOwnership(req, existing, 'prescription audit trail');
 
-  const result = await pool.query(
-    `SELECT id, action, details, ip_address, user_agent, created_at
-     FROM audit_logs
-     WHERE prescription_id = $1
-     ORDER BY created_at ASC`,
-    [id]
-  );
+  const rows = await prescriptionsRepo.listAuditTrail(id);
 
   res.json({
     success: true,
-    data: result.rows,
+    data: rows,
   });
 });
 
@@ -516,17 +425,15 @@ export const getPrescriptionDocument = asyncHandler(async (req, res) => {
   const patientScoped = isPatientScopedCaller(req);
   const verifiedPatientId = patientScoped ? requireVerifiedPatientId(req) : null;
 
-  const result = await pool.query(`SELECT * FROM prescriptions WHERE id = $1`, [id]);
+  const row = await prescriptionsRepo.findPrescriptionById(id);
   if (patientScoped) {
-    const row = result.rows[0];
     if (!row || row.patient_id === null || row.patient_id === undefined || String(row.patient_id) !== verifiedPatientId) {
       throw new AppError('Forbidden: you are not authorized to access this prescription document.', 403, 'FORBIDDEN');
     }
-  } else if (result.rows.length === 0) {
+  } else if (!row) {
     throw AppError.notFound('Prescription not found');
   }
 
-  const row = result.rows[0];
   assertTenantOwnership(req, row, 'prescription document');
   const baseName = path.basename(String(row.stored_filename || ''));
   if (!baseName || baseName !== row.stored_filename || baseName.includes('..')) {

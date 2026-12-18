@@ -44,6 +44,12 @@ export async function dispenseMedicine(prescriptionId, input) {
   return { dispensation, matchedAgainstAnalysis: Boolean(matched) };
 }
 
+export async function getDispensation(id) {
+  const existing = await pharmacyRepo.findDispensationById(id);
+  if (!existing) throw AppError.notFound('Dispensation record not found');
+  return existing;
+}
+
 export async function updateDispensation(id, input) {
   const existing = await pharmacyRepo.findDispensationById(id);
   if (!existing) throw AppError.notFound('Dispensation record not found');

@@ -127,7 +127,7 @@ export async function searchMedicineCatalogueApi({
   const res = await apiClient.get(
     `/prescription-uploads/catalogue${qs ? `?${qs}` : ''}`
   );
-  return res?.data ?? [];
+  return res?.data?.data ?? [];
 }
 
 /**
@@ -138,5 +138,5 @@ export async function rematchPrescriptionMedicines(uploadId, { medicines = [], e
     `/prescription-uploads/${encodeURIComponent(uploadId)}/match`,
     { medicines, extraCatalogue }
   );
-  return res?.data ?? null;
+  return res?.data?.data ?? null;
 }

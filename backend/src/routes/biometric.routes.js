@@ -1,6 +1,10 @@
 import { Router } from 'express';
 import { authenticate } from '../middleware/auth.js';
-import { validateBiometricRegisterVerify, validateBiometricAuthVerify } from '../middleware/validateWorkflow.js';
+import {
+  validateBiometricRegisterVerify,
+  validateBiometricAuthVerify,
+  validateCredentialIdParam,
+} from '../middleware/validateWorkflow.js';
 import {
   getRegistrationChallenge, verifyRegistration, getAuthChallenge, verifyAuth, listCredentials, revokeCredential,
 } from '../controllers/biometric.controller.js';
@@ -12,6 +16,6 @@ router.post('/register/verify', authenticate, validateBiometricRegisterVerify, v
 router.post('/auth/options', authenticate, getAuthChallenge);
 router.post('/auth/verify', validateBiometricAuthVerify, verifyAuth); // pre-auth: this IS the login step
 router.get('/credentials', authenticate, listCredentials);
-router.delete('/credentials/:credentialId', authenticate, revokeCredential);
+router.delete('/credentials/:credentialId', authenticate, validateCredentialIdParam, revokeCredential);
 
 export default router;

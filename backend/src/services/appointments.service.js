@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import defaultPool from '../config/db.js';
 import { AppError } from '../utils/AppError.js';
+import * as appointmentsRepo from '../repositories/appointments.repository.js';
 
 export const DEFAULT_TENANT_ID = '00000000-0000-0000-0000-000000000000';
 const DEFAULT_AVAILABLE_DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday'];
@@ -26,10 +27,7 @@ export async function usesPrismaAppointmentTables(dbPool = defaultPool) {
     return cached.value;
   }
   try {
-    const res = await dbPool.query(
-      `SELECT to_regclass('public."Appointment"') IS NOT NULL AS has_prisma`
-    );
-    const hasPrisma = res?.rows?.[0]?.has_prisma === true;
+    const hasPrisma = await appointmentsRepo.hasPrismaAppointmentTables(dbPool);
     if (!dbPool.__disableSchemaCache) {
       prismaTableCache.set(dbPool, {
         value: hasPrisma,
@@ -144,13 +142,7 @@ export async function listDoctors({ tenantId = DEFAULT_TENANT_ID, specialty, nam
       values.push(`%${String(name).trim()}%`);
       conditions.push(`LOWER(name) LIKE LOWER($${values.length})`);
     }
-    const { rows } = await dbPool.query(
-      `SELECT id, hospital_id, name, specialization, department, available_days, slot_times
-       FROM "Doctor"
-       WHERE ${conditions.join(' AND ')}
-       ORDER BY name ASC`,
-      values
-    );
+    const rows = await appointmentsRepo.queryPrismaDoctors(dbPool, conditions, values);
     return rows.map((d) => ({
       id: d.id,
       tenantId: d.hospital_id || DEFAULT_TENANT_ID,
@@ -175,13 +167,7 @@ export async function listDoctors({ tenantId = DEFAULT_TENANT_ID, specialty, nam
     values.push(`%${String(name).trim()}%`);
   }
 
-  const sql = `
-    SELECT id, tenant_id, full_name, specialty, department, available_days, slot_times, is_active
-    FROM doctors
-    WHERE ${conditions.join(' AND ')}
-    ORDER BY full_name ASC
-  `;
-  const { rows } = await dbPool.query(sql, values);
+  const rows = await appointmentsRepo.queryLegacyDoctors(dbPool, conditions, values);
   return rows.map((d) => ({
     id: d.id,
     tenantId: d.tenant_id,
@@ -199,18 +185,10 @@ export async function listSpecialties({ tenantId = DEFAULT_TENANT_ID }, dbPool =
     const values = [];
     const tenantCond = buildPrismaTenantCondition('hospital_id', tenantId, values);
     if (tenantCond) conditions.push(tenantCond);
-    const { rows } = await dbPool.query(
-      `SELECT DISTINCT specialization AS specialty FROM "Doctor" WHERE ${conditions.join(' AND ')} ORDER BY specialization ASC`,
-      values
-    );
-    return rows.map((r) => r.specialty);
+    return appointmentsRepo.queryPrismaSpecialties(dbPool, conditions, values);
   }
 
-  const { rows } = await dbPool.query(
-    `SELECT DISTINCT specialty FROM doctors WHERE tenant_id = $1 AND is_active = true ORDER BY specialty ASC`,
-    [tenantId]
-  );
-  return rows.map((r) => r.specialty);
+  return appointmentsRepo.queryLegacySpecialties(dbPool, tenantId);
 }
 
 export async function checkAvailability(
@@ -231,26 +209,16 @@ export async function checkAvailability(
       values.push(String(specialty).trim());
       conditions.push(`LOWER(specialization) = LOWER($${values.length})`);
     }
-    const doctorsRes = await dbPool.query(
-      `SELECT id, name, specialization, slot_times FROM "Doctor" WHERE ${conditions.join(' AND ')} ORDER BY name ASC`,
-      values
-    );
-    if (doctorsRes.rows.length === 0) return [];
-    const doctorIds = doctorsRes.rows.map((d) => d.id);
-    const bookedRes = await dbPool.query(
-      `SELECT "doctorId", "timeSlot"
-       FROM "Appointment"
-       WHERE "doctorId" = ANY($1::text[])
-         AND date::date = $2::date
-         AND UPPER(status) IN ('SCHEDULED', 'CONFIRMED', 'RESCHEDULED', 'IN_PROGRESS')`,
-      [doctorIds, normalizedDate]
-    );
+    const doctors = await appointmentsRepo.queryPrismaAvailabilityDoctors(dbPool, conditions, values);
+    if (doctors.length === 0) return [];
+    const doctorIds = doctors.map((d) => d.id);
+    const bookedRows = await appointmentsRepo.queryPrismaBookedSlots(dbPool, doctorIds, normalizedDate);
     const bookedByDoc = new Map();
-    for (const row of bookedRes.rows) {
+    for (const row of bookedRows) {
       if (!bookedByDoc.has(row.doctorId)) bookedByDoc.set(row.doctorId, new Set());
       bookedByDoc.get(row.doctorId).add(normalizeAppointmentTime(String(row.timeSlot)).toLowerCase());
     }
-    return doctorsRes.rows
+    return doctors
       .map((doc) => {
         const taken = bookedByDoc.get(doc.id) || new Set();
         const slots = doc.slot_times || DEFAULT_SLOT_TIMES;
@@ -278,53 +246,34 @@ export async function checkAvailability(
     values.push(String(specialty).trim());
   }
 
-  const doctorsQuery = dbPool.query(
-    `SELECT id, full_name, specialty, slot_times FROM doctors WHERE ${conditions.join(' AND ')} ORDER BY full_name ASC`,
-    values
-  );
+  const doctorsQuery = appointmentsRepo.queryLegacyAvailabilityDoctors(dbPool, conditions, values);
 
-  let doctorsRes;
-  let bookedRes;
+  let doctors;
+  let bookedRows;
   if (doctorId) {
-    [doctorsRes, bookedRes] = await Promise.all([
+    [doctors, bookedRows] = await Promise.all([
       doctorsQuery,
-      dbPool.query(
-        `SELECT doctor_id, appointment_time
-         FROM appointments
-         WHERE tenant_id = $1
-           AND doctor_id = ANY($2::uuid[])
-           AND appointment_date = $3::date
-           AND status IN ('scheduled', 'confirmed', 'rescheduled')`,
-        [tenantId, [doctorId], normalizedDate]
-      ),
+      appointmentsRepo.queryLegacyBookedSlots(dbPool, tenantId, [doctorId], normalizedDate),
     ]);
-    if (doctorsRes.rows.length === 0) {
+    if (doctors.length === 0) {
       return [];
     }
   } else {
-    doctorsRes = await doctorsQuery;
-    if (doctorsRes.rows.length === 0) {
+    doctors = await doctorsQuery;
+    if (doctors.length === 0) {
       return [];
     }
-    const doctorIds = doctorsRes.rows.map((d) => d.id);
-    bookedRes = await dbPool.query(
-      `SELECT doctor_id, appointment_time
-       FROM appointments
-       WHERE tenant_id = $1
-         AND doctor_id = ANY($2::uuid[])
-         AND appointment_date = $3::date
-         AND status IN ('scheduled', 'confirmed', 'rescheduled')`,
-      [tenantId, doctorIds, normalizedDate]
-    );
+    const doctorIds = doctors.map((d) => d.id);
+    bookedRows = await appointmentsRepo.queryLegacyBookedSlots(dbPool, tenantId, doctorIds, normalizedDate);
   }
 
   const bookedByDoc = new Map();
-  for (const row of bookedRes.rows) {
+  for (const row of bookedRows) {
     if (!bookedByDoc.has(row.doctor_id)) bookedByDoc.set(row.doctor_id, new Set());
     bookedByDoc.get(row.doctor_id).add(normalizeAppointmentTime(String(row.appointment_time)).toLowerCase());
   }
 
-  return doctorsRes.rows
+  return doctors
     .map((doc) => {
       const taken = bookedByDoc.get(doc.id) || new Set();
       const openSlots = (doc.slot_times || []).filter((s) => !taken.has(normalizeAppointmentTime(String(s)).toLowerCase()));
@@ -403,7 +352,7 @@ export async function bookAppointment(
   const client = await dbPool.connect();
 
   try {
-    await client.query('BEGIN');
+    await appointmentsRepo.beginTransaction(client);
 
     if (usePrisma) {
       const numericPatientId = Number(patientId);
@@ -413,23 +362,21 @@ export async function bookAppointment(
       const effectiveHospitalId = tenantId && tenantId !== DEFAULT_TENANT_ID ? tenantId : null;
 
       if (idempotencyKey) {
-        const dup = await client.query(
-          `SELECT a.*, d.name AS doctor_name, d.specialization AS specialty
-           FROM "Appointment" a
-           JOIN "Doctor" d ON d.id = a."doctorId"
-           WHERE a."patientId" = $1 AND a.idempotency_key = $2`,
-          [numericPatientId, idempotencyKey]
+        const dupRows = await appointmentsRepo.findPrismaAppointmentByIdempotency(
+          client,
+          numericPatientId,
+          idempotencyKey
         );
-        if (dup.rows.length > 0) {
-          assertIdempotentPayloadMatches(dup.rows[0], {
+        if (dupRows.length > 0) {
+          assertIdempotentPayloadMatches(dupRows[0], {
             doctorId,
             doctorName,
             specialty,
             normalizedDate,
             normalizedTime,
           });
-          await client.query('COMMIT');
-          return { appointment: serializeAppointment(dup.rows[0]), idempotentReplay: true };
+          await appointmentsRepo.commitTransaction(client);
+          return { appointment: serializeAppointment(dupRows[0]), idempotentReplay: true };
         }
       }
 
@@ -440,72 +387,49 @@ export async function bookAppointment(
 
       let targetDoctor;
       if (doctorId) {
-        docVals.push(doctorId);
-        const dRes = await client.query(
-          `SELECT id, name, specialization FROM "Doctor" WHERE ${docConds.join(' AND ')} AND id = $${docVals.length}`,
-          docVals
-        );
-        targetDoctor = dRes.rows[0];
+        const dRows = await appointmentsRepo.findPrismaDoctorById(client, docConds, docVals, doctorId);
+        targetDoctor = dRows[0];
       } else if (doctorName) {
-        docVals.push(`%${doctorName.trim()}%`);
-        const dRes = await client.query(
-          `SELECT id, name, specialization FROM "Doctor" WHERE ${docConds.join(' AND ')} AND LOWER(name) LIKE LOWER($${docVals.length}) ORDER BY name ASC LIMIT 2`,
-          docVals
-        );
-        if (dRes.rows.length > 1) {
+        const dRows = await appointmentsRepo.findPrismaDoctorsByName(client, docConds, docVals, doctorName);
+        if (dRows.length > 1) {
           throw AppError.conflict('Multiple doctors match this name. Please specify an exact doctorId.');
         }
-        targetDoctor = dRes.rows[0];
+        targetDoctor = dRows[0];
       } else if (specialty) {
-        docVals.push(specialty.trim());
-        const dRes = await client.query(
-          `SELECT id, name, specialization FROM "Doctor" WHERE ${docConds.join(' AND ')} AND LOWER(specialization) = LOWER($${docVals.length}) ORDER BY name ASC LIMIT 2`,
-          docVals
-        );
-        if (dRes.rows.length > 1) {
+        const dRows = await appointmentsRepo.findPrismaDoctorsBySpecialty(client, docConds, docVals, specialty);
+        if (dRows.length > 1) {
           throw AppError.conflict('Multiple doctors match this specialty. Please select a specific doctorId.');
         }
-        targetDoctor = dRes.rows[0];
+        targetDoctor = dRows[0];
       }
       if (!targetDoctor) {
         throw AppError.notFound('Requested doctor or specialty is not available.');
       }
 
-      const conflict = await client.query(
-        `SELECT id FROM "Appointment"
-         WHERE "doctorId" = $1 AND date::date = $2::date
-           AND LOWER("timeSlot") = LOWER($3)
-           AND UPPER(status) IN ('SCHEDULED', 'CONFIRMED', 'RESCHEDULED', 'IN_PROGRESS')
-         FOR UPDATE`,
-        [targetDoctor.id, normalizedDate, normalizedTime]
+      const conflictRows = await appointmentsRepo.findPrismaSlotConflict(
+        client,
+        targetDoctor.id,
+        normalizedDate,
+        normalizedTime
       );
-      if (conflict.rows.length > 0) {
+      if (conflictRows.length > 0) {
         throw AppError.conflict('Selected doctor slot is already booked.');
       }
 
-      const insertRes = await client.query(
-        `INSERT INTO "Appointment" (
-           id, "patientId", "doctorId", date, "timeSlot", status, reason,
-           "createdAt", "updatedAt", hospital_id, idempotency_key, created_by
-         ) VALUES (
-           gen_random_uuid()::text, $1, $2, $3::timestamp, $4, 'CONFIRMED', $5,
-           now(), now(), $6, $7, $8
-         ) RETURNING *`,
-        [
-          numericPatientId,
-          targetDoctor.id,
-          normalizedDate,
-          normalizedTime,
-          reason || null,
-          effectiveHospitalId,
-          idempotencyKey || null,
-          actorUserId || null,
-        ]
-      );
-      await client.query('COMMIT');
+      const inserted = await appointmentsRepo.insertPrismaAppointment(client, {
+        patientId: numericPatientId,
+        doctorId: targetDoctor.id,
+        normalizedDate,
+        normalizedTime,
+        reason,
+        hospitalId: effectiveHospitalId,
+        idempotencyKey,
+        actorUserId,
+      });
+      await appointmentsRepo.commitTransaction(client);
       return {
         appointment: serializeAppointment({
-          ...insertRes.rows[0],
+          ...inserted,
           doctor_name: targetDoctor.name,
           specialty: targetDoctor.specialization,
         }),
@@ -515,52 +439,46 @@ export async function bookAppointment(
 
     // 1. Idempotency check
     if (idempotencyKey) {
-      const dup = await client.query(
-        `SELECT a.*, d.full_name AS doctor_name, d.specialty
-         FROM appointments a
-         JOIN doctors d ON d.id = a.doctor_id
-         WHERE a.tenant_id = $1 AND a.patient_id = $2 AND a.idempotency_key = $3`,
-        [tenantId, patientId, idempotencyKey]
+      const dupRows = await appointmentsRepo.findLegacyAppointmentByIdempotency(
+        client,
+        tenantId,
+        patientId,
+        idempotencyKey
       );
-      if (dup.rows.length > 0) {
-        assertIdempotentPayloadMatches(dup.rows[0], {
+      if (dupRows.length > 0) {
+        assertIdempotentPayloadMatches(dupRows[0], {
           doctorId,
           doctorName,
           specialty,
           normalizedDate,
           normalizedTime,
         });
-        await client.query('COMMIT');
-        return { appointment: serializeAppointment(dup.rows[0]), idempotentReplay: true };
+        await appointmentsRepo.commitTransaction(client);
+        return { appointment: serializeAppointment(dupRows[0]), idempotentReplay: true };
       }
     }
 
     // 2. Resolve doctor within same tenant
     let targetDoctor;
     if (doctorId) {
-      const dRes = await client.query(
-        `SELECT id, full_name, specialty FROM doctors WHERE id = $1 AND tenant_id = $2 AND is_active = true`,
-        [doctorId, tenantId]
-      );
-      targetDoctor = dRes.rows[0];
+      const dRows = await appointmentsRepo.findLegacyDoctorById(client, doctorId, tenantId);
+      targetDoctor = dRows[0];
     } else if (doctorName) {
-      const dRes = await client.query(
-        `SELECT id, full_name, specialty FROM doctors WHERE tenant_id = $1 AND LOWER(full_name) LIKE LOWER($2) AND is_active = true ORDER BY full_name ASC LIMIT 2`,
-        [tenantId, `%${doctorName.trim()}%`]
+      const dRows = await appointmentsRepo.findLegacyDoctorByName(
+        client,
+        tenantId,
+        `%${doctorName.trim()}%`
       );
-      if (dRes.rows.length > 1) {
+      if (dRows.length > 1) {
         throw AppError.conflict('Multiple doctors match this name. Please specify an exact doctorId.');
       }
-      targetDoctor = dRes.rows[0];
+      targetDoctor = dRows[0];
     } else if (specialty) {
-      const dRes = await client.query(
-        `SELECT id, full_name, specialty FROM doctors WHERE tenant_id = $1 AND LOWER(specialty) = LOWER($2) AND is_active = true ORDER BY full_name ASC LIMIT 2`,
-        [tenantId, specialty.trim()]
-      );
-      if (dRes.rows.length > 1) {
+      const dRows = await appointmentsRepo.findLegacyDoctorBySpecialty(client, tenantId, specialty.trim());
+      if (dRows.length > 1) {
         throw AppError.conflict('Multiple doctors match this specialty. Please select a specific doctorId.');
       }
-      targetDoctor = dRes.rows[0];
+      targetDoctor = dRows[0];
     }
 
     if (!targetDoctor) {
@@ -568,72 +486,61 @@ export async function bookAppointment(
     }
 
     // 3. Check slot conflict with row-level lock
-    const conflict = await client.query(
-      `SELECT id FROM appointments
-       WHERE tenant_id = $1 AND doctor_id = $2 AND appointment_date = $3::date
-         AND LOWER(appointment_time) = LOWER($4)
-         AND status IN ('scheduled', 'confirmed', 'rescheduled')
-       FOR UPDATE`,
-      [tenantId, targetDoctor.id, normalizedDate, normalizedTime]
+    const conflictRows = await appointmentsRepo.findLegacySlotConflict(
+      client,
+      tenantId,
+      targetDoctor.id,
+      normalizedDate,
+      normalizedTime
     );
-    if (conflict.rows.length > 0) {
+    if (conflictRows.length > 0) {
       throw AppError.conflict('Selected doctor slot is already booked.');
     }
 
     // 4. Insert appointment
-    const insertRes = await client.query(
-      `INSERT INTO appointments (
-         tenant_id, patient_id, doctor_id, appointment_date, appointment_time,
-         status, reason, idempotency_key, created_by
-       ) VALUES ($1, $2, $3, $4::date, $5, 'confirmed', $6, $7, $8)
-       RETURNING *`,
-      [
-        tenantId,
-        patientId,
-        targetDoctor.id,
-        normalizedDate,
-        normalizedTime,
-        reason || null,
-        idempotencyKey || null,
-        actorUserId || null,
-      ]
-    );
+    const inserted = await appointmentsRepo.insertLegacyAppointment(client, {
+      tenantId,
+      patientId,
+      doctorId: targetDoctor.id,
+      normalizedDate,
+      normalizedTime,
+      reason,
+      idempotencyKey,
+      actorUserId,
+    });
 
-    await client.query('COMMIT');
+    await appointmentsRepo.commitTransaction(client);
     const created = {
-      ...insertRes.rows[0],
+      ...inserted,
       doctor_name: targetDoctor.full_name,
       specialty: targetDoctor.specialty,
     };
     return { appointment: serializeAppointment(created), idempotentReplay: false };
   } catch (err) {
-    await client.query('ROLLBACK');
+    await appointmentsRepo.rollbackTransaction(client);
     if (err.code === '23505') {
       if (idempotencyKey) {
-        const dup = usePrisma
-          ? await client.query(
-              `SELECT a.*, d.name AS doctor_name, d.specialization AS specialty
-               FROM "Appointment" a
-               JOIN "Doctor" d ON d.id = a."doctorId"
-               WHERE a."patientId" = $1 AND a.idempotency_key = $2`,
-              [Number(patientId), idempotencyKey]
+        const dupRows = usePrisma
+          ? await appointmentsRepo.findPrismaAppointmentByIdempotency(
+              client,
+              Number(patientId),
+              idempotencyKey
             )
-          : await client.query(
-              `SELECT a.*, d.full_name AS doctor_name, d.specialty
-               FROM appointments a
-               JOIN doctors d ON d.id = a.doctor_id
-               WHERE a.tenant_id = $1 AND a.patient_id = $2 AND a.idempotency_key = $3`,
-              [tenantId, patientId, idempotencyKey]
+          : await appointmentsRepo.findLegacyAppointmentByIdempotency(
+              client,
+              tenantId,
+              patientId,
+              idempotencyKey
             );
-        if (dup.rows.length > 0) {
-          assertIdempotentPayloadMatches(dup.rows[0], {
+        if (dupRows.length > 0) {
+          assertIdempotentPayloadMatches(dupRows[0], {
             doctorId,
             doctorName,
             specialty,
             normalizedDate,
             normalizedTime,
           });
-          return { appointment: serializeAppointment(dup.rows[0]), idempotentReplay: true };
+          return { appointment: serializeAppointment(dupRows[0]), idempotentReplay: true };
         }
       }
       throw AppError.conflict('Selected appointment slot is already booked.');
@@ -661,14 +568,11 @@ export async function listAppointments(
     if (tenantCond) conds.push(tenantCond);
 
     if (appointmentId) {
-      values.push(appointmentId);
-      conds.push(`a.id = $${values.length}`);
-      const { rows } = await dbPool.query(
-        `SELECT a.*, d.name AS doctor_name, d.specialization AS specialty
-         FROM "Appointment" a
-         JOIN "Doctor" d ON d.id = a."doctorId"
-         WHERE ${conds.join(' AND ')}`,
-        values
+      const rows = await appointmentsRepo.findPrismaAppointmentById(
+        dbPool,
+        appointmentId,
+        tenantId,
+        buildPrismaTenantCondition
       );
       if (rows.length === 0) throw AppError.notFound('Appointment not found.');
       const appt = rows[0];
@@ -682,26 +586,12 @@ export async function listAppointments(
       values.push(Number(effectivePatientId));
       conds.push(`a."patientId" = $${values.length}`);
     }
-    const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
-    const { rows } = await dbPool.query(
-      `SELECT a.*, d.name AS doctor_name, d.specialization AS specialty
-       FROM "Appointment" a
-       JOIN "Doctor" d ON d.id = a."doctorId"
-       ${where}
-       ORDER BY a.date ASC, a."timeSlot" ASC`,
-      values
-    );
+    const rows = await appointmentsRepo.listPrismaAppointments(dbPool, conds, values);
     return rows.map(serializeAppointment);
   }
 
   if (appointmentId) {
-    const { rows } = await dbPool.query(
-      `SELECT a.*, d.full_name AS doctor_name, d.specialty
-       FROM appointments a
-       JOIN doctors d ON d.id = a.doctor_id
-       WHERE a.id = $1 AND a.tenant_id = $2`,
-      [appointmentId, tenantId]
-    );
+    const rows = await appointmentsRepo.findLegacyAppointmentById(dbPool, appointmentId, tenantId);
     if (rows.length === 0) throw AppError.notFound('Appointment not found.');
     const appt = rows[0];
     if (!staff && appt.patient_id !== effectivePatientId) {
@@ -718,14 +608,7 @@ export async function listAppointments(
     values.push(effectivePatientId);
   }
 
-  const { rows } = await dbPool.query(
-    `SELECT a.*, d.full_name AS doctor_name, d.specialty
-     FROM appointments a
-     JOIN doctors d ON d.id = a.doctor_id
-     WHERE ${conditions.join(' AND ')}
-     ORDER BY a.appointment_date ASC, a.appointment_time ASC`,
-    values
-  );
+  const rows = await appointmentsRepo.listLegacyAppointments(dbPool, conditions, values);
   return rows.map(serializeAppointment);
 }
 
@@ -736,16 +619,13 @@ export async function cancelAppointment(
   const usePrisma = await usesPrismaAppointmentTables(dbPool);
   const client = await dbPool.connect();
   try {
-    await client.query('BEGIN');
+    await appointmentsRepo.beginTransaction(client);
     if (usePrisma) {
       const conds = ['id = $1'];
       const vals = [appointmentId];
       const tenantCond = buildPrismaTenantCondition('hospital_id', tenantId, vals);
       if (tenantCond) conds.push(tenantCond);
-      const { rows } = await client.query(
-        `SELECT * FROM "Appointment" WHERE ${conds.join(' AND ')} FOR UPDATE`,
-        vals
-      );
+      const rows = await appointmentsRepo.lockPrismaAppointment(client, conds, vals);
       if (rows.length === 0) throw AppError.notFound('Appointment not found.');
       const existing = rows[0];
       if (!isStaffActor(actor) && String(existing.patientId) !== String(requireVerifiedPatientId(actor))) {
@@ -754,18 +634,12 @@ export async function cancelAppointment(
       if (String(existing.status).toUpperCase() === 'CANCELLED') {
         throw AppError.conflict('Appointment is already cancelled.');
       }
-      const updated = await client.query(
-        `UPDATE "Appointment" SET status = 'CANCELLED', cancellation_reason = COALESCE($2, cancellation_reason), "updatedAt" = now() WHERE id = $1 RETURNING *`,
-        [appointmentId, reason || null]
-      );
-      await client.query('COMMIT');
-      return serializeAppointment(updated.rows[0]);
+      const updated = await appointmentsRepo.cancelPrismaAppointment(client, appointmentId, reason);
+      await appointmentsRepo.commitTransaction(client);
+      return serializeAppointment(updated);
     }
 
-    const { rows } = await client.query(
-      `SELECT * FROM appointments WHERE id = $1 AND tenant_id = $2 FOR UPDATE`,
-      [appointmentId, tenantId]
-    );
+    const rows = await appointmentsRepo.lockLegacyAppointment(client, appointmentId, tenantId);
     if (rows.length === 0) throw AppError.notFound('Appointment not found.');
     const existing = rows[0];
 
@@ -776,14 +650,11 @@ export async function cancelAppointment(
       throw AppError.conflict('Appointment is already cancelled.');
     }
 
-    const updated = await client.query(
-      `UPDATE appointments SET status = 'cancelled', cancellation_reason = COALESCE($3, cancellation_reason) WHERE id = $1 AND tenant_id = $2 RETURNING *`,
-      [appointmentId, tenantId, reason || null]
-    );
-    await client.query('COMMIT');
-    return serializeAppointment(updated.rows[0]);
+    const updated = await appointmentsRepo.cancelLegacyAppointment(client, appointmentId, tenantId, reason);
+    await appointmentsRepo.commitTransaction(client);
+    return serializeAppointment(updated);
   } catch (err) {
-    await client.query('ROLLBACK');
+    await appointmentsRepo.rollbackTransaction(client);
     throw err;
   } finally {
     client.release();
@@ -795,36 +666,11 @@ function computeReschedulePayloadHash(date, time) {
 }
 
 async function findRescheduleIdempotencyRecord(client, { tenantId, appointmentId, idempotencyKey }) {
-  const res = await client.query(
-    `SELECT payload_hash, response_snapshot
-     FROM public.appointment_reschedule_idempotency
-     WHERE tenant_id = $1 AND appointment_id = $2 AND idempotency_key = $3
-       AND expires_at > now()
-     LIMIT 1`,
-    [String(tenantId), String(appointmentId), idempotencyKey]
-  );
-  return res.rows[0] || null;
+  return appointmentsRepo.findRescheduleIdempotencyRecord(client, tenantId, appointmentId, idempotencyKey);
 }
 
-async function insertRescheduleIdempotencyRecord(
-  client,
-  { tenantId, appointmentId, idempotencyKey, payloadHash, normalizedDate, normalizedTime, serialized }
-) {
-  await client.query(
-    `INSERT INTO public.appointment_reschedule_idempotency (
-       tenant_id, appointment_id, idempotency_key, payload_hash,
-       target_date, target_time, status, response_snapshot
-     ) VALUES ($1, $2, $3, $4, $5::date, $6, 'completed', $7::jsonb)`,
-    [
-      String(tenantId),
-      String(appointmentId),
-      idempotencyKey,
-      payloadHash,
-      normalizedDate,
-      normalizedTime,
-      JSON.stringify(serialized),
-    ]
-  );
+async function insertRescheduleIdempotencyRecord(client, record) {
+  await appointmentsRepo.insertRescheduleIdempotencyRecord(client, record);
 }
 
 function attachReplayFlag(appointment, isReplay) {
@@ -851,16 +697,13 @@ export async function rescheduleAppointment(
 
   const client = await dbPool.connect();
   try {
-    await client.query('BEGIN');
+    await appointmentsRepo.beginTransaction(client);
     if (usePrisma) {
       const conds = ['id = $1'];
       const vals = [appointmentId];
       const tenantCond = buildPrismaTenantCondition('hospital_id', tenantId, vals);
       if (tenantCond) conds.push(tenantCond);
-      const { rows } = await client.query(
-        `SELECT * FROM "Appointment" WHERE ${conds.join(' AND ')} FOR UPDATE`,
-        vals
-      );
+      const rows = await appointmentsRepo.lockPrismaAppointment(client, conds, vals);
       if (rows.length === 0) throw AppError.notFound('Appointment not found.');
       const existing = rows[0];
       if (!isStaffActor(actor) && String(existing.patientId) !== String(requireVerifiedPatientId(actor))) {
@@ -879,33 +722,30 @@ export async function rescheduleAppointment(
           if (prev.payload_hash !== payloadHash) {
             throw AppError.conflict('Idempotency-Key was already used with a different reschedule payload.');
           }
-          await client.query('COMMIT');
+          await appointmentsRepo.commitTransaction(client);
           const snapshot = typeof prev.response_snapshot === 'string'
             ? JSON.parse(prev.response_snapshot)
             : prev.response_snapshot;
           return attachReplayFlag(snapshot, true);
         }
       }
-      const conflict = await client.query(
-        `SELECT id FROM "Appointment"
-         WHERE "doctorId" = $1 AND date::date = $2::date
-           AND LOWER("timeSlot") = LOWER($3)
-           AND id <> $4
-           AND UPPER(status) IN ('SCHEDULED', 'CONFIRMED', 'RESCHEDULED', 'IN_PROGRESS')
-         FOR UPDATE`,
-        [existing.doctorId, normalizedDate, normalizedTime, appointmentId]
+      const conflictRows = await appointmentsRepo.findPrismaSlotConflict(
+        client,
+        existing.doctorId,
+        normalizedDate,
+        normalizedTime,
+        appointmentId
       );
-      if (conflict.rows.length > 0) {
+      if (conflictRows.length > 0) {
         throw AppError.conflict('Requested new time slot is already booked.');
       }
-      const updated = await client.query(
-        `UPDATE "Appointment"
-         SET date = $1::timestamp, "timeSlot" = $2, status = 'RESCHEDULED', "updatedAt" = now()
-         WHERE id = $3
-         RETURNING *`,
-        [normalizedDate, normalizedTime, appointmentId]
+      const updatedRow = await appointmentsRepo.updatePrismaAppointmentSchedule(
+        client,
+        appointmentId,
+        normalizedDate,
+        normalizedTime
       );
-      const serialized = serializeAppointment(updated.rows[0]);
+      const serialized = serializeAppointment(updatedRow);
       if (cleanIdemKey) {
         await insertRescheduleIdempotencyRecord(client, {
           tenantId,
@@ -917,14 +757,11 @@ export async function rescheduleAppointment(
           serialized,
         });
       }
-      await client.query('COMMIT');
+      await appointmentsRepo.commitTransaction(client);
       return attachReplayFlag(serialized, false);
     }
 
-    const { rows } = await client.query(
-      `SELECT * FROM appointments WHERE id = $1 AND tenant_id = $2 FOR UPDATE`,
-      [appointmentId, tenantId]
-    );
+    const rows = await appointmentsRepo.lockLegacyAppointment(client, appointmentId, tenantId);
     if (rows.length === 0) throw AppError.notFound('Appointment not found.');
     const existing = rows[0];
 
@@ -944,7 +781,7 @@ export async function rescheduleAppointment(
         if (prev.payload_hash !== payloadHash) {
           throw AppError.conflict('Idempotency-Key was already used with a different reschedule payload.');
         }
-        await client.query('COMMIT');
+        await appointmentsRepo.commitTransaction(client);
         const snapshot = typeof prev.response_snapshot === 'string'
           ? JSON.parse(prev.response_snapshot)
           : prev.response_snapshot;
@@ -952,27 +789,26 @@ export async function rescheduleAppointment(
       }
     }
 
-    const conflict = await client.query(
-      `SELECT id FROM appointments
-       WHERE tenant_id = $1 AND doctor_id = $2 AND appointment_date = $3::date
-         AND LOWER(appointment_time) = LOWER($4)
-         AND id <> $5
-         AND status IN ('scheduled', 'confirmed', 'rescheduled')
-       FOR UPDATE`,
-      [tenantId, existing.doctor_id, normalizedDate, normalizedTime, appointmentId]
+    const conflictRows = await appointmentsRepo.findLegacySlotConflict(
+      client,
+      tenantId,
+      existing.doctor_id,
+      normalizedDate,
+      normalizedTime,
+      appointmentId
     );
-    if (conflict.rows.length > 0) {
+    if (conflictRows.length > 0) {
       throw AppError.conflict('Requested new time slot is already booked.');
     }
 
-    const updated = await client.query(
-      `UPDATE appointments
-       SET appointment_date = $1::date, appointment_time = $2, status = 'rescheduled'
-       WHERE id = $3 AND tenant_id = $4
-       RETURNING *`,
-      [normalizedDate, normalizedTime, appointmentId, tenantId]
+    const updatedRow = await appointmentsRepo.updateLegacyAppointmentSchedule(
+      client,
+      appointmentId,
+      tenantId,
+      normalizedDate,
+      normalizedTime
     );
-    const serialized = serializeAppointment(updated.rows[0]);
+    const serialized = serializeAppointment(updatedRow);
     if (cleanIdemKey) {
       await insertRescheduleIdempotencyRecord(client, {
         tenantId,
@@ -984,10 +820,10 @@ export async function rescheduleAppointment(
         serialized,
       });
     }
-    await client.query('COMMIT');
+    await appointmentsRepo.commitTransaction(client);
     return attachReplayFlag(serialized, false);
   } catch (err) {
-    await client.query('ROLLBACK');
+    await appointmentsRepo.rollbackTransaction(client);
     if (err.code === '23505') {
       if (cleanIdemKey) {
         const dup = await findRescheduleIdempotencyRecord(client, {
@@ -1015,26 +851,9 @@ export async function rescheduleAppointment(
 
 export async function cleanupExpiredRescheduleIdempotency(dbPool = defaultPool, { batchSize = 500 } = {}) {
   const safeBatchSize = Number.isInteger(batchSize) && batchSize > 0 ? Math.min(batchSize, 5000) : 500;
-  const deleted = await dbPool.query(
-    `DELETE FROM public.appointment_reschedule_idempotency
-     WHERE id IN (
-       SELECT id
-       FROM public.appointment_reschedule_idempotency
-       WHERE expires_at <= now()
-       ORDER BY expires_at ASC
-       LIMIT $1
-     )`,
-    [safeBatchSize]
-  );
-  const remaining = await dbPool.query(
-    `SELECT COUNT(*)::int AS cnt
-     FROM public.appointment_reschedule_idempotency
-     WHERE expires_at <= now()`
-  );
-  return {
-    deletedCount: deleted.rowCount || 0,
-    remainingExpired: remaining.rows[0]?.cnt ?? 0,
-  };
+  const deletedCount = await appointmentsRepo.deleteExpiredRescheduleIdempotency(dbPool, safeBatchSize);
+  const remainingExpired = await appointmentsRepo.countExpiredRescheduleIdempotency(dbPool);
+  return { deletedCount, remainingExpired };
 }
 
 export function serializeAppointment(a) {

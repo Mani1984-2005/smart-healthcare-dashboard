@@ -5,6 +5,7 @@ import * as pharmacyService from '../services/pharmacy.service.js';
 
 export const dispenseMedicine = asyncHandler(async (req, res) => {
   const { id: prescriptionId } = req.params;
+  await assertPrescriptionAccess(req, prescriptionId, 'prescription record');
   const { dispensation, matchedAgainstAnalysis } = await pharmacyService.dispenseMedicine(prescriptionId, req.body);
 
   await recordAudit({
@@ -22,6 +23,8 @@ export const dispenseMedicine = asyncHandler(async (req, res) => {
 });
 
 export const updateDispensation = asyncHandler(async (req, res) => {
+  const existing = await pharmacyService.getDispensation(req.params.dispensationId);
+  await assertPrescriptionAccess(req, existing.prescription_id, 'prescription dispensations');
   const dispensation = await pharmacyService.updateDispensation(req.params.dispensationId, req.body);
   await recordAudit({
     prescriptionId: dispensation.prescription_id,

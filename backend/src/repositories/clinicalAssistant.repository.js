@@ -1,10 +1,10 @@
 import pool from '../config/db.js';
 
-export async function createSession({ prescriptionId, patientId, startedBy }, client = pool) {
+export async function createSession({ prescriptionId, patientId, startedBy, hospitalId = null }, client = pool) {
   const { rows } = await client.query(
-    `INSERT INTO clinical_assistant_sessions (prescription_id, patient_id, started_by)
-     VALUES ($1,$2,$3) RETURNING *`,
-    [prescriptionId || null, patientId || null, startedBy || null]
+    `INSERT INTO clinical_assistant_sessions (prescription_id, patient_id, started_by, hospital_id)
+     VALUES ($1,$2,$3,$4) RETURNING *`,
+    [prescriptionId || null, patientId || null, startedBy || null, hospitalId]
   );
   return rows[0];
 }

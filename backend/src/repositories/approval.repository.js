@@ -3,12 +3,13 @@ import pool from '../config/db.js';
 export async function insertApprovalRequest(data, client = pool) {
   const { rows } = await client.query(
     `INSERT INTO approval_requests
-       (entity_type, entity_id, action, requested_by, required_role, payload, reason, status)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,'pending')
+       (entity_type, entity_id, action, requested_by, required_role, payload, reason, status, hospital_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,'pending',$8)
      RETURNING *`,
     [
       data.entityType, data.entityId, data.action, data.requestedBy || null,
       data.requiredRole || null, JSON.stringify(data.payload || {}), data.reason || null,
+      data.hospitalId || null,
     ]
   );
   return rows[0];
@@ -19,20 +20,57 @@ export async function findById(id, client = pool) {
   return rows[0] || null;
 }
 
-export async function listQueue({ status, entityType, requiredRole, limit = 50, offset = 0 } = {}, client = pool) {
+function buildQueueFilter({
+  status,
+  entityType,
+  requiredRole,
+  requiredRoles,
+  hospitalId = null,
+  platformAdmin = false,
+  strictTenantIsolation = false,
+} = {}) {
   const clauses = [];
   const params = [];
   let i = 1;
   if (status) { clauses.push(`status = $${i++}`); params.push(status); }
   if (entityType) { clauses.push(`entity_type = $${i++}`); params.push(entityType); }
-  if (requiredRole) { clauses.push(`(required_role = $${i++} OR required_role IS NULL)`); params.push(requiredRole); }
-  const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-  params.push(limit, offset);
+  const roleList = (Array.isArray(requiredRoles) && requiredRoles.length
+    ? requiredRoles
+    : requiredRole ? [requiredRole] : []
+  ).filter(Boolean);
+  if (roleList.length) {
+    clauses.push(`(required_role = ANY($${i++}) OR required_role IS NULL)`);
+    params.push(roleList);
+  }
+  if (!platformAdmin && hospitalId) {
+    clauses.push(
+      strictTenantIsolation
+        ? `hospital_id = $${i++}`
+        : `(hospital_id = $${i++} OR hospital_id IS NULL)`
+    );
+    params.push(hospitalId);
+  }
+  return { where: clauses.length ? `WHERE ${clauses.join(' AND ')}` : '', params, nextIndex: i };
+}
+
+export async function listQueue(filters = {}, client = pool) {
+  const { limit = 50, offset = 0 } = filters;
+  const { where, params, nextIndex } = buildQueueFilter(filters);
+  const queryParams = [...params, limit, offset];
   const { rows } = await client.query(
-    `SELECT * FROM approval_requests ${where} ORDER BY created_at DESC LIMIT $${i++} OFFSET $${i}`,
-    params
+    `SELECT * FROM approval_requests ${where} ORDER BY created_at DESC LIMIT $${nextIndex} OFFSET $${nextIndex + 1}`,
+    queryParams
   );
   return rows;
+}
+
+export async function countQueue(filters = {}, client = pool) {
+  const { where, params } = buildQueueFilter(filters);
+  const { rows } = await client.query(
+    `SELECT COUNT(*)::int AS total FROM approval_requests ${where}`,
+    params
+  );
+  return rows[0]?.total ?? 0;
 }
 
 export async function updateStatus(id, { status, decidedBy, decisionNote }, client = pool) {

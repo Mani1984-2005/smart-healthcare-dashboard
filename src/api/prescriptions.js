@@ -1,18 +1,12 @@
-import { apiClient } from './client';
+import { apiClient } from './client.js';
 
-export async function uploadPrescription(file, uploadSource, onProgress) {
+export async function uploadPrescription(file, uploadSource) {
   const formData = new FormData();
   formData.append('prescription', file);
   formData.append('uploadSource', uploadSource);
 
-  const { data } = await apiClient.post('/prescriptions/upload', formData, {
-    headers: { 'Content-Type': 'multipart/form-data' },
-    onUploadProgress: (evt) => {
-      if (onProgress && evt.total) {
-        onProgress(Math.round((evt.loaded / evt.total) * 100));
-      }
-    },
-  });
+  // Multipart Content-Type (including boundary) is set by the browser/fetch.
+  const { data } = await apiClient.post('/prescriptions/upload', formData);
   return data.data;
 }
 

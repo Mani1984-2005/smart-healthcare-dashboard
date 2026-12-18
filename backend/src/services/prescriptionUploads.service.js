@@ -15,6 +15,12 @@
 import pool from '../config/db.js';
 import { env } from '../config/env.js';
 import { logger } from '../utils/logger.js';
+import * as uploadsRepo from '../repositories/prescriptionUploads.repository.js';
+import {
+  beginTransaction,
+  commitTransaction,
+  rollbackTransaction,
+} from '../db/transaction.js';
 
 export const UPLOAD_SOURCES = ['image', 'pdf', 'camera'];
 export const UPLOAD_STATUSES = [
@@ -24,19 +30,6 @@ export const UPLOAD_STATUSES = [
   'ocr_complete',
   'ocr_failed',
 ];
-
-const UPDATABLE_COLUMNS = {
-  status: 'status',
-  raw_ocr_text: 'raw_ocr_text',
-  ocr_confidence: 'ocr_confidence',
-  ocr_duration_ms: 'ocr_duration_ms',
-  ocr_language: 'ocr_language',
-  ocr_engine: 'ocr_engine',
-  error_message: 'error_message',
-  preprocessed_path: 'preprocessed_path',
-  image_width: 'image_width',
-  image_height: 'image_height',
-};
 
 let dbRunner = pool;
 
@@ -83,13 +76,13 @@ export async function withUploadDedupeLock(checksumSha256, fn) {
 export async function withTransaction(fn) {
   const client = await dbRunner.connect();
   try {
-    await client.query('BEGIN');
+    await beginTransaction(client);
     const result = await fn(client);
-    await client.query('COMMIT');
+    await commitTransaction(client);
     return result;
   } catch (err) {
     try {
-      await client.query('ROLLBACK');
+      await rollbackTransaction(client);
     } catch (rollbackErr) {
       logger.error('Transaction rollback failed', { error: rollbackErr.message });
     }
@@ -106,48 +99,17 @@ export async function withTransaction(fn) {
  * migration is approved and applied.
  */
 export async function acquireChecksumAdvisoryLock(client, checksumSha256) {
-  await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
-    `prescription_upload:${checksumSha256}`,
-  ]);
+  await uploadsRepo.acquireChecksumAdvisoryLock(client, checksumSha256);
 }
 
 export async function findActiveUploadByChecksum(checksumSha256, { client = null } = {}) {
   if (!checksumSha256) return null;
   const runner = client || dbRunner;
-  const result = await runner.query(
-    `SELECT * FROM prescription_uploads
-     WHERE checksum_sha256 = $1 AND deleted_at IS NULL
-     ORDER BY created_at ASC
-     LIMIT 1`,
-    [checksumSha256]
-  );
-  return result.rows[0] || null;
+  return uploadsRepo.findActiveUploadByChecksum(runner, checksumSha256);
 }
 
 export async function insertUpload(client, fields) {
-  const result = await client.query(
-    `INSERT INTO prescription_uploads
-       (original_filename, stored_filename, file_path, file_size_bytes,
-        mime_type, upload_source, checksum_sha256,
-        image_width, image_height, patient_id, doctor_id, hospital_id, status)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'uploaded')
-     RETURNING *`,
-    [
-      fields.originalFilename,
-      fields.storedFilename,
-      fields.filePath,
-      fields.fileSizeBytes,
-      fields.mimeType,
-      fields.uploadSource,
-      fields.checksumSha256,
-      fields.imageWidth ?? null,
-      fields.imageHeight ?? null,
-      fields.patientId ?? null,
-      fields.doctorId ?? null,
-      fields.hospitalId ?? null,
-    ]
-  );
-  return result.rows[0];
+  return uploadsRepo.insertUploadRow(client, fields);
 }
 
 /**
@@ -155,45 +117,18 @@ export async function insertUpload(client, fields) {
  * transaction client is supplied.
  */
 export async function updateUpload(id, fields, client = null) {
-  const entries = Object.entries(fields).filter(
-    ([key]) => key in UPDATABLE_COLUMNS
-  );
-
-  if (entries.length === 0) {
-    throw new Error('updateUpload called with no updatable fields');
-  }
-
-  const sets = entries.map(([key], i) => `${UPDATABLE_COLUMNS[key]} = $${i + 2}`);
-  const values = [id, ...entries.map(([, value]) => value)];
-
   const runner = client || dbRunner;
-  const result = await runner.query(
-    `UPDATE prescription_uploads SET ${sets.join(', ')} WHERE id = $1 RETURNING *`,
-    values
-  );
-  return result.rows[0] || null;
+  return uploadsRepo.updateUploadRow(runner, id, fields);
 }
 
 export async function getUploadById(id, { includeDeleted = false, client = null } = {}) {
   const runner = client || dbRunner;
-  const result = await runner.query(
-    `SELECT * FROM prescription_uploads
-     WHERE id = $1${includeDeleted ? '' : ' AND deleted_at IS NULL'}`,
-    [id]
-  );
-  return result.rows[0] || null;
+  return uploadsRepo.findUploadById(runner, id, { includeDeleted });
 }
 
 export async function getUploadAuditEntries(uploadId, { client = null } = {}) {
   const runner = client || dbRunner;
-  const result = await runner.query(
-    `SELECT id, upload_id, action, details, actor_label, ip_address, user_agent, created_at
-     FROM prescription_upload_audit
-     WHERE upload_id = $1
-     ORDER BY created_at ASC, id ASC`,
-    [uploadId]
-  );
-  return result.rows;
+  return uploadsRepo.listAuditEntriesForUpload(runner, uploadId);
 }
 
 export const WORKFLOW_STATES = Object.freeze({
@@ -380,92 +315,32 @@ export function buildReviewSummaryFromAudit(auditRows = []) {
 /**
  * Paginated list with parameterised, allow-listed filters only.
  */
-export async function listUploads({
-  limit,
-  offset,
-  status = null,
-  uploadSource = null,
-  filenameQuery = null,
-  includeDeleted = false,
-  hospitalId = null,
-  isPlatformAdmin = false,
-  strictTenantIsolation = false,
-}) {
-  const where = [];
-  const values = [];
-  const push = (clause, value) => {
-    values.push(value);
-    where.push(clause.replace('?', `$${values.length}`));
-  };
-
-  if (!includeDeleted) where.push('deleted_at IS NULL');
-  if (status) push('status = ?', status);
-  if (uploadSource) push('upload_source = ?', uploadSource);
-  if (filenameQuery) {
-    const escaped = filenameQuery.replace(/[\\%_]/g, (m) => `\\${m}`);
-    push('original_filename ILIKE ?', `%${escaped}%`);
-  }
-  if (!isPlatformAdmin && hospitalId) {
-    if (strictTenantIsolation) {
-      push('hospital_id = ?', hospitalId);
-    } else {
-      values.push(hospitalId);
-      where.push(`(hospital_id = $${values.length} OR hospital_id IS NULL)`);
-    }
-  }
-
-  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
-
-  const [rows, count] = await Promise.all([
-    dbRunner.query(
-      `SELECT * FROM prescription_uploads ${whereSql}
-       ORDER BY created_at DESC
-       LIMIT $${values.length + 1} OFFSET $${values.length + 2}`,
-      [...values, limit, offset]
-    ),
-    dbRunner.query(
-      `SELECT COUNT(*)::int AS total FROM prescription_uploads ${whereSql}`,
-      values
-    ),
-  ]);
-
-  return { rows: rows.rows, total: count.rows[0].total };
+export async function listUploads(filters) {
+  return uploadsRepo.listUploadRecords(dbRunner, filters);
 }
 
 export async function softDeleteUpload(id, auditCtx = {}) {
   return withTransaction(async (client) => {
-    const existing = await client.query(
-      `SELECT id, original_filename, deleted_at FROM prescription_uploads
-       WHERE id = $1 FOR UPDATE`,
-      [id]
-    );
-
-    if (existing.rows.length === 0) {
+    const existing = await uploadsRepo.findUploadForUpdate(client, id);
+    if (!existing) {
       return { found: false };
     }
-
-    if (existing.rows[0].deleted_at) {
+    if (existing.deleted_at) {
       return { found: true, alreadyDeleted: true };
     }
 
-    const updated = await client.query(
-      `UPDATE prescription_uploads
-       SET deleted_at = CURRENT_TIMESTAMP
-       WHERE id = $1
-       RETURNING *`,
-      [id]
-    );
+    const updatedRow = await uploadsRepo.markUploadDeleted(client, id);
 
     await insertAuditEntry(client, {
       uploadId: id,
       action: 'UPLOAD_SOFT_DELETED',
-      details: { originalFilename: existing.rows[0].original_filename },
+      details: { originalFilename: existing.original_filename },
       actorLabel: auditCtx.actorLabel ?? null,
       ipAddress: auditCtx.ipAddress ?? null,
       userAgent: auditCtx.userAgent ?? null,
     });
 
-    return { found: true, row: updated.rows[0] };
+    return { found: true, row: updatedRow };
   });
 }
 
@@ -474,23 +349,8 @@ export async function softDeleteUpload(id, auditCtx = {}) {
 // `audit_logs` table used by legacy modules.
 // ---------------------------------------------------------------------
 
-export async function insertAuditEntry(
-  client,
-  { uploadId, action, details = {}, actorLabel = null, ipAddress = null, userAgent = null }
-) {
-  await client.query(
-    `INSERT INTO prescription_upload_audit
-       (upload_id, action, details, actor_label, ip_address, user_agent)
-     VALUES ($1, $2, $3, $4, $5, $6)`,
-    [
-      uploadId,
-      action,
-      JSON.stringify(details ?? {}),
-      actorLabel,
-      ipAddress || null,
-      userAgent ? String(userAgent).slice(0, 500) : null,
-    ]
-  );
+export async function insertAuditEntry(client, entry) {
+  await uploadsRepo.insertAuditEntryRow(client, entry);
 }
 
 /**

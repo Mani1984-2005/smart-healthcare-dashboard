@@ -47,14 +47,14 @@ router.use(authenticate);
 // Model health, provider readiness, and role capability discovery
 router.get(
   '/status',
-  requireAnyPermission(CLINICAL_AI_ENTRY_PERMISSIONS),
+  requireAnyPermission(...CLINICAL_AI_ENTRY_PERMISSIONS),
   ctrl.getStatus
 );
 
 // Verified curated clinical references + local deterministic drug safety check
 router.get(
   '/evidence',
-  requireAnyPermission(CLINICAL_AI_ENTRY_PERMISSIONS),
+  requireAnyPermission(...CLINICAL_AI_ENTRY_PERMISSIONS),
   ctrl.lookupEvidence
 );
 
@@ -62,7 +62,7 @@ router.get(
 router.post(
   '/query',
   medgemmaInferenceLimiter,
-  requireAnyPermission(CLINICAL_AI_ENTRY_PERMISSIONS),
+  requireAnyPermission(...CLINICAL_AI_ENTRY_PERMISSIONS),
   ctrl.queryMedGemma
 );
 
@@ -70,11 +70,11 @@ router.post(
 router.post(
   '/analyze-document',
   medgemmaInferenceLimiter,
-  requireAnyPermission([
+  requireAnyPermission(
     PERMISSIONS.CLINICAL_ASSISTANT_USE,
     PERMISSIONS.PHARMACY_DISPENSE,
-    PERMISSIONS.LAB_WRITE,
-  ]),
+    PERMISSIONS.LAB_WRITE
+  ),
   ctrl.analyzeDocument
 );
 
@@ -82,7 +82,7 @@ router.post(
 router.post(
   '/analyze-ocr/:uploadId',
   medgemmaInferenceLimiter,
-  requireAnyPermission(OCR_INTERPRETATION_PERMISSIONS),
+  requireAnyPermission(...OCR_INTERPRETATION_PERMISSIONS),
   validateUuidParam('uploadId'),
   ctrl.analyzeOcrUpload
 );

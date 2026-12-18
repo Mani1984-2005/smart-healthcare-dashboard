@@ -43,8 +43,72 @@ export async function assertPrescriptionAccess(req, prescriptionId, resourceLabe
   return row;
 }
 
+export function assertPatientSelfScope(req, resourcePatientId, resourceLabel = 'resource') {
+  if (!isPatientScopedCaller(req)) return;
+  const verifiedPatientId = requireVerifiedPatientId(req);
+  if (
+    resourcePatientId === null ||
+    resourcePatientId === undefined ||
+    String(resourcePatientId) !== verifiedPatientId
+  ) {
+    throw new AppError(
+      `Forbidden: you are not authorized to access this ${resourceLabel}.`,
+      403,
+      'FORBIDDEN'
+    );
+  }
+}
+
 export function isPlatformAdmin(roles = []) {
   return Array.isArray(roles) && roles.some((role) => PLATFORM_WIDE_ROLES.has(role));
+}
+
+const ENTITY_ACCESS_QUERIES = Object.freeze({
+  patient: `SELECT id, hospital_id, id AS patient_id FROM patients WHERE id = $1`,
+  prescription: `SELECT id, hospital_id, patient_id FROM prescriptions WHERE id = $1`,
+  invoice: `SELECT id, hospital_id, patient_id FROM invoices WHERE id = $1`,
+  lab_report: `SELECT id, hospital_id, patient_id FROM lab_reports WHERE id = $1`,
+  dispensation: `SELECT d.id, p.hospital_id, p.patient_id
+                 FROM dispensations d
+                 JOIN prescriptions p ON p.id = d.prescription_id
+                 WHERE d.id = $1`,
+});
+
+export const APPROVAL_ENTITY_TYPES = Object.freeze(Object.keys(ENTITY_ACCESS_QUERIES));
+
+/**
+ * Resolves a versioned/approval target entity and enforces tenant ownership
+ * (and patient self-scope for patient-scoped callers). Shared by approvals
+ * and version history so both modules apply identical isolation rules.
+ */
+export async function assertEntityAccess(req, entityType, entityId, label = 'entity', dbPool = pool) {
+  const query = ENTITY_ACCESS_QUERIES[entityType];
+  if (!query) {
+    throw AppError.badRequest(`Unsupported entityType "${entityType}".`);
+  }
+  const result = await dbPool.query(query, [entityId]);
+  const row = result.rows[0];
+  if (!row) throw AppError.notFound(`${label} not found`);
+  assertTenantOwnership(req, row, `${label} record`);
+  assertPatientSelfScope(req, row.patient_id, label);
+  return row;
+}
+
+/**
+ * Platform-wide or tenant-scoped list filter for tables carrying hospital_id.
+ * Legacy rows with NULL hospital_id remain visible in non-strict mode and
+ * are excluded in strict mode, matching other modules.
+ */
+export function buildHospitalScopeClause({ hospitalId, platformAdmin, strictMode, column = 'hospital_id', params = [] }) {
+  if (platformAdmin || !hospitalId) {
+    return { sql: '', params };
+  }
+  params.push(hospitalId);
+  const placeholder = `$${params.length}`;
+  return {
+    sql: strictMode ? `${column} = ${placeholder}` : `(${column} = ${placeholder} OR ${column} IS NULL)`,
+    params,
+  };
 }
 
 /**

@@ -2,7 +2,12 @@ import { Router } from 'express';
 import { authenticate } from '../middleware/auth.js';
 import { requirePermission, requireRole } from '../middleware/authorize.js';
 import { validateUuidParam, validatePagination } from '../middleware/validate.js';
-import { validateApprovalCreate, validateApprovalDecision } from '../middleware/validateWorkflow.js';
+import {
+  validateApprovalCreate,
+  validateApprovalDecision,
+  validateApprovalEscalation,
+  validateApprovalQueueQuery,
+} from '../middleware/validateWorkflow.js';
 import { PERMISSIONS, ROLES } from '../config/roles.js';
 import { createRequest, getQueue, getRequest, decide, escalate } from '../controllers/approval.controller.js';
 
@@ -23,9 +28,9 @@ const STAFF_ROLES = [
 ];
 
 router.post('/', authenticate, requireRole(...STAFF_ROLES), validateApprovalCreate, createRequest);
-router.get('/', authenticate, requirePermission(PERMISSIONS.APPROVAL_DECIDE), validatePagination, getQueue);
+router.get('/', authenticate, requirePermission(PERMISSIONS.APPROVAL_DECIDE), validatePagination, validateApprovalQueueQuery, getQueue);
 router.get('/:id', authenticate, validateUuidParam('id'), getRequest);
 router.post('/:id/decide', authenticate, requirePermission(PERMISSIONS.APPROVAL_DECIDE), validateUuidParam('id'), validateApprovalDecision, decide);
-router.post('/:id/escalate', authenticate, requirePermission(PERMISSIONS.APPROVAL_DECIDE), validateUuidParam('id'), escalate);
+router.post('/:id/escalate', authenticate, requirePermission(PERMISSIONS.APPROVAL_DECIDE), validateUuidParam('id'), validateApprovalEscalation, escalate);
 
 export default router;

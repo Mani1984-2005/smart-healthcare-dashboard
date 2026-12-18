@@ -490,8 +490,9 @@ describe('errorHandler middleware — production 5xx sanitization & 4xx compatib
     process.env.NODE_ENV = 'production';
     await captureLogs(async () => {
       const r1 = await fetch(`${baseUrl}/err/pg-23505`);
-      assert.equal(r1.status, 400);
+      assert.equal(r1.status, 409);
       const j1 = await r1.json();
+      assert.equal(j1.error.code, 'CONFLICT');
       assert.equal(j1.error.message, 'Duplicate record detected');
       assert.equal(j1.error.details ?? null, null);
 
@@ -543,7 +544,7 @@ describe('errorHandler middleware — development error behavior', () => {
     process.env.NODE_ENV = 'development';
     await captureLogs(async () => {
       const res = await fetch(`${baseUrl}/err/pg-23505`);
-      assert.equal(res.status, 400);
+      assert.equal(res.status, 409);
       const json = await res.json();
       assert.equal(json.error.details?.constraint, 'patients_mrn_key');
     });

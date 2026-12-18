@@ -40,7 +40,7 @@ export async function queryClinicalAssistant(
   config = {}
 ) {
   const payload = {
-    query: String(query || '').trim(),
+    question: String(query || '').trim(),
     ...(sessionId ? { sessionId } : {}),
     ...(prescriptionId ? { prescriptionId } : {}),
     ...(patientId ? { patientId } : {}),

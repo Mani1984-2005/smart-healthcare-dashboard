@@ -1,6 +1,12 @@
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { recordAudit, auditContextFromRequest } from '../services/audit.service.js';
 import * as scannerService from '../services/scanner.service.js';
+import {
+  assertPatientSelfScope,
+  assertPrescriptionAccess,
+  assertTenantOwnership,
+} from '../services/tenantGuard.service.js';
+import { assertPatientTenantAccess } from '../services/patients.service.js';
 
 export const lookupBarcode = asyncHandler(async (req, res) => {
   const item = await scannerService.lookupBarcode(req.body.barcode, req.user?.id);
@@ -13,11 +19,22 @@ export const registerBarcode = asyncHandler(async (req, res) => {
 });
 
 export const lookupQr = asyncHandler(async (req, res) => {
-  const result = await scannerService.lookupQr(req.body.token, req.user?.id);
+  const result = await scannerService.lookupQr(req.body.token, req.user?.id, {
+    authorize: async (resolved) => {
+      if (resolved.entityType === 'patient') {
+        assertTenantOwnership(req, resolved.entity, 'patient record');
+        assertPatientSelfScope(req, resolved.entity.id, 'patient record');
+      } else if (resolved.entityType === 'prescription') {
+        assertTenantOwnership(req, resolved.entity, 'prescription record');
+        assertPatientSelfScope(req, resolved.entity.patient_id, 'prescription record');
+      }
+    },
+  });
   res.json({ success: true, data: result });
 });
 
 export const generatePatientQr = asyncHandler(async (req, res) => {
+  await assertPatientTenantAccess(req, req.params.patientId);
   const result = await scannerService.generatePatientQr(req.params.patientId);
   await recordAudit({
     userId: req.user?.id,
@@ -29,6 +46,7 @@ export const generatePatientQr = asyncHandler(async (req, res) => {
 });
 
 export const generatePrescriptionQr = asyncHandler(async (req, res) => {
+  await assertPrescriptionAccess(req, req.params.id, 'prescription record');
   const result = await scannerService.generatePrescriptionQr(req.params.id);
   await recordAudit({
     prescriptionId: req.params.id,

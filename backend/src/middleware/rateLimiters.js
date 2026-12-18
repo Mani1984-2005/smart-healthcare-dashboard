@@ -19,6 +19,7 @@ export function createRateLimiter({ windowMs = 15 * 60 * 1000, max, message }) {
         error: {
           code: 'RATE_LIMIT_EXCEEDED',
           message: message || 'Too many requests. Please retry later.',
+          ...(req.requestId ? { requestId: req.requestId } : {}),
         },
       });
     },

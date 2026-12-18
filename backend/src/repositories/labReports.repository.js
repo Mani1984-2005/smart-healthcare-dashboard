@@ -5,13 +5,13 @@ export async function insertLabReport(data, client = pool) {
     `INSERT INTO lab_reports (
        patient_id, prescription_id, test_name, test_code, panel_name, result_value,
        unit, reference_range, abnormal_flag, ordered_by, performed_by_lab,
-       report_date, file_path, notes
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+       report_date, file_path, notes, hospital_id
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
      RETURNING *`,
     [
       data.patientId, data.prescriptionId, data.testName, data.testCode, data.panelName,
       data.resultValue, data.unit, data.referenceRange, data.abnormalFlag, data.orderedBy,
-      data.performedByLab, data.reportDate, data.filePath, data.notes,
+      data.performedByLab, data.reportDate, data.filePath, data.notes, data.hospitalId ?? null,
     ]
   );
   return rows[0];

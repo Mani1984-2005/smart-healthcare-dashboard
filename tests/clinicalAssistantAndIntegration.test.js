@@ -94,6 +94,8 @@ describe('Clinical AI API client & in-memory token propagation', () => {
       );
 
       assert.equal(capturedSignal, controller.signal);
+      assert.equal(capturedBody.question, 'Check Warfarin and Aspirin interaction');
+      assert.equal(capturedBody.query, undefined);
       assert.deepEqual(capturedBody.currentMedicines, ['Warfarin 5mg', 'Aspirin 75mg']);
       assert.deepEqual(capturedBody.knownAllergies, ['Penicillin', 'Sulfa']);
       assert.equal(capturedBody.diagnosisText, 'Atrial fibrillation');

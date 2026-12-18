@@ -6,24 +6,22 @@ import dotenv from 'dotenv';
 import pg from 'pg';
 import pool from '../config/db.js';
 import { logger } from '../utils/logger.js';
+import {
+  STANDARD_SCHEMA_FILES as SHARED_STANDARD_SCHEMA_FILES,
+  LEGACY_RECONCILE_SCHEMA_FILES,
+} from './schemaFiles.js';
 
 const { Pool } = pg;
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const THIS_FILE = fileURLToPath(import.meta.url);
 
-export const STANDARD_SCHEMA_FILES = [
-  'schema.sql',
-  'schema_ai.sql',
-  'schema_enterprise.sql',
-  'schema_workflow.sql',
-  'ocr_schema.sql',
-  'schema_multitenant.sql',
-  'schema_appointments.sql',
-  'migration_reschedule_idempotency.sql',
-  'migration_perf_indexes.sql',
-  'migration_prescriptions_perf_indexes.sql',
-];
+// Ordered schema/migration set shared with embedded PGlite (see schemaFiles.js):
+// 'schema.sql', 'schema_ai.sql', 'schema_enterprise.sql', 'schema_workflow.sql',
+// 'ocr_schema.sql', 'schema_multitenant.sql', 'schema_appointments.sql',
+// 'migration_reschedule_idempotency.sql', 'migration_perf_indexes.sql',
+// 'migration_prescriptions_perf_indexes.sql'
+export const STANDARD_SCHEMA_FILES = SHARED_STANDARD_SCHEMA_FILES;
 
 const LEDGER_DDL = `
   CREATE TABLE IF NOT EXISTS public.custom_sql_migrations (
@@ -63,7 +61,7 @@ export async function runMigrations(dbPool = pool, schemaDir = __dirname) {
        WHERE table_schema = 'public' AND table_name = 'patients' AND column_name = 'id'`
     );
     if (legacyIntPatients.rows[0]?.data_type === 'integer') {
-      filesToRun = ['reconcile_medicare_pro.sql', 'migration_reschedule_idempotency.sql'];
+      filesToRun = LEGACY_RECONCILE_SCHEMA_FILES;
     }
   } finally {
     probeClient.release();
