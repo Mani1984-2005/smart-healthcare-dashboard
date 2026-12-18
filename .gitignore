@@ -31,8 +31,13 @@ dist-ssr
 **/.env.*
 !**/.env.example
 
-# Private prescription OCR storage (medical documents — never commit)
+# Private prescription OCR storage & backups (medical documents — never commit)
 backend/private-prescription-uploads/
+private-prescription-uploads/
+uploads/
+database-backups/*.dump
+**/.pgdata/
+secrets/
 
 # Python / Voice Intelligence (never commit venvs, caches, weights, or audio)
 **/.venv/
