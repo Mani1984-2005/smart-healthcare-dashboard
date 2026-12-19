@@ -63,6 +63,38 @@ export function isPlatformAdmin(roles = []) {
   return Array.isArray(roles) && roles.some((role) => PLATFORM_WIDE_ROLES.has(role));
 }
 
+/**
+ * True when the request carries a verified hospital/tenant binding from
+ * JWT claims or the server-side users row.
+ */
+export function resolveCallerHospitalId(req) {
+  return req?.hospitalId || req?.user?.hospital_id || null;
+}
+
+/**
+ * Fail-closed guard for endpoints that operate on hospital-scoped data:
+ * an authenticated, hospital-scoped STAFF caller without any tenant binding
+ * is rejected (403) instead of falling through to unscoped queries.
+ * Dev/disabled auth (authMode !== 'keycloak'), platform-wide roles and
+ * patient-scoped callers (isolated by verified patientId instead) are exempt.
+ */
+export function requireHospitalContextForStaff(req, res, next) {
+  try {
+    if (req?.authMode === 'keycloak' && !isPlatformAdmin(req?.roles) && !isPatientScopedCaller(req)) {
+      if (!resolveCallerHospitalId(req)) {
+        throw new AppError(
+          'Access denied: hospital tenant context is required.',
+          403,
+          'CROSS_TENANT_ACCESS'
+        );
+      }
+    }
+    return next();
+  } catch (err) {
+    return next(err);
+  }
+}
+
 const ENTITY_ACCESS_QUERIES = Object.freeze({
   patient: `SELECT id, hospital_id, id AS patient_id FROM patients WHERE id = $1`,
   prescription: `SELECT id, hospital_id, patient_id FROM prescriptions WHERE id = $1`,
@@ -140,8 +172,8 @@ export function extractTenantIdFromClaims(claims) {
  * `hospitalId`/`hospital_id`, the request is rejected immediately with 403.
  */
 export function enforceTenantBoundary(req, res, next) {
-  const userHospitalId = req.hospitalId || req.user?.hospital_id || null;
-  if (!userHospitalId || isPlatformAdmin(req.roles)) {
+  const userHospitalId = resolveCallerHospitalId(req);
+  if (isPlatformAdmin(req.roles)) {
     return next();
   }
 
@@ -155,6 +187,21 @@ export function enforceTenantBoundary(req, res, next) {
   const supplied = [headerTenant, queryTenant, bodyTenant]
     .filter((v) => v !== undefined && v !== null && String(v).trim() !== '')
     .map((v) => String(v).trim());
+
+  if (!userHospitalId) {
+    // A caller with no verified tenant binding must not be able to assert an
+    // arbitrary tenant identity (self-selected tenant, V-1/P-2 adjacent).
+    if (supplied.length > 0) {
+      return next(
+        new AppError(
+          'Cross-tenant access denied: hospital tenant context is required to scope tenant parameters.',
+          403,
+          'CROSS_TENANT_ACCESS'
+        )
+      );
+    }
+    return next();
+  }
 
   for (const candidate of supplied) {
     if (candidate !== userHospitalId) {
@@ -177,17 +224,41 @@ export function enforceTenantBoundary(req, res, next) {
  * scoping; single-tenant legacy records without `hospital_id` remain readable
  * during staged migration unless strict mode (`STRICT_TENANT_ISOLATION=true`)
  * is enabled.
+ *
+ * Fails closed (V-1): a hospital-scoped STAFF caller with NO tenant binding
+ * is denied access to any tenant-owned record — previously this was a no-op
+ * that exposed every hospital's records. Patient-scoped callers are exempt
+ * from the missing-context rule because their isolation key is the verified
+ * patientId (self-scope), not the tenant; tenant mismatch and strict-mode
+ * rules still apply to them.
  */
 export function assertTenantOwnership(req, resource, resourceLabel = 'resource') {
   if (!resource || isPlatformAdmin(req?.roles)) return;
 
-  const userHospitalId = req?.hospitalId || req?.user?.hospital_id || null;
+  const userHospitalId = resolveCallerHospitalId(req);
   const resourceHospitalId = resource.hospital_id ?? resource.hospitalId ?? null;
   const strictMode = (process.env.STRICT_TENANT_ISOLATION || 'false').trim().toLowerCase() === 'true';
+  const staffCaller = !isPatientScopedCaller(req);
 
   if (userHospitalId && resourceHospitalId && userHospitalId !== resourceHospitalId) {
     throw new AppError(
       `Access denied: ${resourceLabel} belongs to a different hospital tenant.`,
+      403,
+      'CROSS_TENANT_ACCESS'
+    );
+  }
+
+  if (staffCaller && !userHospitalId && resourceHospitalId) {
+    throw new AppError(
+      `Access denied: hospital tenant context is required to access this ${resourceLabel}.`,
+      403,
+      'CROSS_TENANT_ACCESS'
+    );
+  }
+
+  if (strictMode && staffCaller && !userHospitalId) {
+    throw new AppError(
+      'Access denied: hospital tenant context is required.',
       403,
       'CROSS_TENANT_ACCESS'
     );
@@ -203,19 +274,32 @@ export function assertTenantOwnership(req, resource, resourceLabel = 'resource')
 }
 
 /**
- * Resolves authenticated hospital context for list/export endpoints and
- * rejects missing tenant context when STRICT_TENANT_ISOLATION=true and
- * authentication is enabled.
+ * Resolves authenticated hospital context for list/export endpoints.
+ * Fails closed: an authenticated (authMode 'keycloak'), non-platform caller
+ * without hospital context is rejected — regardless of STRICT_TENANT_ISOLATION
+ * — because dropping the hospital_id predicate would expose every tenant's
+ * rows (V-1). Dev/disabled auth mode keeps the legacy permissive behaviour
+ * so local workflows and legacy NULL-tenant migration outside production
+ * remain possible.
  */
 export function resolveTenantListContext(req) {
-  const hospitalId = req?.hospitalId || req?.user?.hospital_id || null;
+  const hospitalId = resolveCallerHospitalId(req);
   const platformAdmin = isPlatformAdmin(req?.roles);
   const strictMode = (process.env.STRICT_TENANT_ISOLATION || 'false').trim().toLowerCase() === 'true';
   const authEnabled =
     req?.authMode === 'keycloak' ||
     (process.env.AUTH_ENABLED || 'false').trim().toLowerCase() === 'true';
 
-  if (strictMode && authEnabled && !platformAdmin && !hospitalId) {
+  // Patient-scoped callers with a verified patientId are isolated by their
+  // own record key rather than the tenant, so a missing hospital binding does
+  // not unscope their queries (controllers apply patientScopeId instead).
+  const verifiedPatientScope =
+    isPatientScopedCaller(req) &&
+    req?.user?.patientId !== null &&
+    req?.user?.patientId !== undefined &&
+    String(req.user.patientId).trim() !== '';
+
+  if (authEnabled && !platformAdmin && !hospitalId && !verifiedPatientScope) {
     throw new AppError(
       'Access denied: hospital tenant context is required.',
       403,

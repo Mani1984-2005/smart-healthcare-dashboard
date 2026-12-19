@@ -1,0 +1,68 @@
+# =============================================================================
+# Medicare Pro — root Docker build context filter
+#
+# The frontend image is built with the REPOSITORY ROOT as its context
+# (docker-compose.yml -> context: . , .github/workflows/ci-cd.yml -> context: .),
+# while frontend/.dockerignore sits in the wrong place and is therefore never
+# read. Without this file the context ships .git (~32 MB), node_modules
+# (~940 MB), paddleocr-service/.venv (~874 MB), local archives, database
+# backups and — most importantly — the root .env (PGPASSWORD, JWT_SECRET,
+# MEDGEMMA_API_KEY, PADDLEOCR_API_TOKEN, ...) plus private prescription
+# documents into `COPY . .`, and `cache-to: type=gha,mode=max` in ci-cd.yml
+# exports those intermediate build-stage layers to the GitHub Actions cache.
+#
+# Anything excluded here is NOT needed by `npm run build` (Vite): the bundle
+# only imports index.html, src/**, public/**, vite/tailwind/postcss configs,
+# package.json and firebase-applet-config.json (see src/firebase.js).
+# =============================================================================
+
+# --- secrets / local environment (VITE_* build config is passed as Docker
+#     build ARGs instead — see frontend/Dockerfile) -------------------------
+.env
+.env.*
+!.env.example
+
+# --- dependencies & build output -------------------------------------------
+node_modules
+**/node_modules
+dist
+dist-ssr
+coverage
+*.log
+logs
+
+# --- VCS / CI / editor state -----------------------------------------------
+.git
+.github
+.gitignore
+.vscode
+.idea
+
+# --- PHI, uploads, backups: never allowed in an image build context --------
+uploads
+private-prescription-uploads
+backend/uploads
+backend/private-prescription-uploads
+database-backups
+secrets
+
+# --- sibling applications & archived copies not part of the frontend bundle -
+# (also stops the root `postinstall` hook from running `npm --prefix backend
+#  ci` inside the frontend build)
+backend
+medicare-voice-intelligence
+voice-intelligence
+paddleocr-service
+part1
+part2
+part3a
+part3b
+part3c
+playwright-report
+test-results
+
+# --- local archives & one-off artifacts ------------------------------------
+*.zip
+*.b64
+*.patch
+navigation-sync-20261010.bundle

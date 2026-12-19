@@ -8,9 +8,24 @@ import * as rbacService from '../services/rbac.service.js';
 import { recordAudit, auditContextFromRequest } from '../services/audit.service.js';
 import { assertTenantOwnership, isPlatformAdmin } from '../services/tenantGuard.service.js';
 
-const ALLOWED_DEV_ROLES = new Set(
-  Object.values(ROLES).filter((role) => role !== ROLES.SYSTEM)
-);
+// Deliberate safe allowlist for the dev-only token endpoint. Platform-wide
+// roles (platform_admin, system) and the unrestricted "admin" role are
+// excluded so an unauthenticated endpoint can never mint cross-tenant or
+// all-permissions privilege. hospital_admin remains available for testing
+// admin flows within a single tenant.
+const ALLOWED_DEV_ROLES = new Set([
+  ROLES.HOSPITAL_ADMIN,
+  ROLES.DOCTOR,
+  ROLES.NURSE,
+  ROLES.PHARMACIST,
+  ROLES.LAB_TECHNICIAN,
+  ROLES.RADIOLOGIST,
+  ROLES.BILLING_CLERK,
+  ROLES.BILLING_STAFF,
+  ROLES.RECEPTIONIST,
+  ROLES.AUDITOR,
+  ROLES.PATIENT,
+]);
 
 export const whoAmI = asyncHandler(async (req, res) => {
   res.json({
@@ -100,14 +115,27 @@ export const revokeRole = asyncHandler(async (req, res) => {
  * DEV-ONLY endpoint: mints a locally-signed JWT so the rest of the API
  * (approvals, notifications, scanner, biometrics, clinical assistant) can
  * be exercised with realistic roles before Keycloak is provisioned.
- * Disabled in production AND whenever a real Keycloak JWKS endpoint is configured.
+ * Disabled by default (requires ENABLE_DEV_TOKEN_ENDPOINT=true), always
+ * disabled in production, and disabled whenever a real Keycloak JWKS
+ * endpoint is configured. Roles are restricted to a safe allowlist.
  */
 export const issueDevToken = asyncHandler(async (req, res) => {
   if (isProductionEnv()) {
     throw new AppError('Dev token issuance is disabled in production.', 403, 'FORBIDDEN');
   }
   if (authEnv.keycloak.jwksUri) {
-    throw AppError.badRequest('Dev token issuance is disabled once KEYCLOAK_JWKS_URI is configured.');
+    throw new AppError(
+      'Dev token issuance is disabled once KEYCLOAK_JWKS_URI is configured.',
+      403,
+      'FORBIDDEN'
+    );
+  }
+  if (!authEnv.devTokenEndpointEnabled) {
+    throw new AppError(
+      'Dev token endpoint is disabled. Set ENABLE_DEV_TOKEN_ENDPOINT=true to opt in for local development.',
+      403,
+      'FORBIDDEN'
+    );
   }
   const {
     subject = 'dev-user-1',

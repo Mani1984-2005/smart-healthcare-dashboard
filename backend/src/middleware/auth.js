@@ -13,6 +13,34 @@ const SYSTEM_USER = {
 };
 
 /**
+ * Resolves the verified hospital/tenant binding for the request.
+ * The server-side users.hospital_id (populated from a trusted claim at first
+ * login) is authoritative; the JWT claim only fills a binding that does not
+ * exist yet. A claim conflicting with the verified server-side binding is
+ * rejected, mirroring the patient_id conflict check below (V-1/P-2).
+ */
+function resolveHospitalContext(user, claims) {
+  const dbHospitalId = user?.hospital_id ?? null;
+  const claimHospitalId = claims?.hospitalId ?? null;
+  const hasDb =
+    dbHospitalId !== null && dbHospitalId !== undefined && String(dbHospitalId).trim() !== '';
+  const hasClaim =
+    claimHospitalId !== null &&
+    claimHospitalId !== undefined &&
+    String(claimHospitalId).trim() !== '';
+  if (hasDb && hasClaim && String(dbHospitalId).trim() !== String(claimHospitalId).trim()) {
+    throw new AppError(
+      'Forbidden: token hospital identity conflicts with verified user mapping.',
+      403,
+      'FORBIDDEN'
+    );
+  }
+  if (hasDb) return String(dbHospitalId).trim();
+  if (hasClaim) return String(claimHospitalId).trim();
+  return null;
+}
+
+/**
  * Populates req.user / req.roles / req.permissions / req.hospitalId from a Bearer JWT.
  *
  * - AUTH_ENABLED=true: enforces verified Bearer token (401 on missing/invalid/revoked).
@@ -52,6 +80,7 @@ export const authenticate = asyncHandler(async (req, res, next) => {
     email: claims.email,
     fullName: claims.fullName,
     tokenRoles: claims.roles,
+    hospitalId: claims.hospitalId,
   });
 
   if (user?.is_active === false) {
@@ -94,7 +123,9 @@ export const authenticate = asyncHandler(async (req, res, next) => {
   };
   req.roles = roles;
   req.permissions = await resolvePermissions(roles);
-  req.hospitalId = claims.hospitalId || user?.hospital_id || null;
+  // Server-side users.hospital_id is authoritative; the JWT claim only fills
+  // a binding that does not exist yet (rejected above on conflict).
+  req.hospitalId = resolveHospitalContext(user, claims);
   req.authToken = token;
   req.tokenClaims = claims;
   req.authMode = 'keycloak';
@@ -146,6 +177,7 @@ export const authenticateOptional = asyncHandler(async (req, res, next) => {
       email: claims.email,
       fullName: claims.fullName,
       tokenRoles: claims.roles,
+      hospitalId: claims.hospitalId,
     });
     if (user?.is_active === false) {
       return next(new AppError('Account is disabled. Contact your administrator.', 403, 'USER_DISABLED'));
@@ -178,7 +210,7 @@ export const authenticateOptional = asyncHandler(async (req, res, next) => {
       tenantId: claims.tenantId || null,
       patientId: resolvedPatientId,
     };
-    req.hospitalId = claims.hospitalId || user?.hospital_id || null;
+    req.hospitalId = resolveHospitalContext(user, claims);
     req.roles = roles;
     req.permissions = await resolvePermissions(roles);
     req.authMode = 'keycloak';

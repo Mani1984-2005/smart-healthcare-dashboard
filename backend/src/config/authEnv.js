@@ -49,4 +49,11 @@ export const authEnv = {
   get jwksCacheMaxAgeMs() {
     return Number(process.env.JWKS_CACHE_MAX_AGE_MS || 10 * 60 * 1000);
   },
+
+  // Explicit opt-in for the dev-only POST /dev-token endpoint. Disabled by
+  // default; never honored in production or when Keycloak JWKS is configured
+  // (both are enforced in the controller regardless of this flag).
+  get devTokenEndpointEnabled() {
+    return (process.env.ENABLE_DEV_TOKEN_ENDPOINT || 'false').trim().toLowerCase() === 'true';
+  },
 };

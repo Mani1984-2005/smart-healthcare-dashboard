@@ -29,7 +29,18 @@ WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 
-RUN mkdir -p /data/uploads \
+# Writable storage roots baked into the image with the runtime UID/GID so the
+# named volumes used by docker-compose are created with 1001:1001 ownership
+# (a volume mounted at a path that does not exist in the image would be
+# created root:root and the non-root process could not write to it).
+# In Kubernetes both paths are mounted from PersistentVolumeClaims instead
+# (uploads-pvc / private-prescription-uploads-pvc, fsGroup 1001), and
+# PRIVATE_STORAGE_DIR must stay OUTSIDE /data/uploads.
+# KNOWN GAP: `gs` (Ghostscript) is not installed, so scanned/image-only PDF
+# page rendering in ocr.service.js is unavailable in this image — see
+# MODULE_1_C11_DEPLOYMENT_READINESS_REPORT.md §4 (not changed offline because
+# the Docker daemon is unavailable to verify the build).
+RUN mkdir -p /data/uploads /data/private-prescription-uploads \
     && chown -R medcare:medcare /app /data
 
 USER medcare

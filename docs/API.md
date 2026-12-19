@@ -277,7 +277,7 @@ Mounted under `/api/doctors` and `/api/appointments`. Authenticated; roles
 
 | Method | Path | Auth / Role | Description |
 |---|---|---|---|
-| POST | `/api/rbac/dev-token` | Public (non-production only) | Issue dev-mode token; blocked in production |
+| POST | `/api/rbac/dev-token` | Public (non-production only, `ENABLE_DEV_TOKEN_ENDPOINT=true` opt-in) | Issue dev-mode token with safe role allowlist; blocked in production and when `KEYCLOAK_JWKS_URI` is configured; disabled by default |
 | GET | `/api/rbac/me` | Auth | Current identity + roles/permissions |
 | POST | `/api/rbac/logout` | Auth | Revoke current token/refresh entry |
 | GET | `/api/rbac/roles` | Auth + admin roles | List roles |

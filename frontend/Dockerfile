@@ -15,6 +15,23 @@ COPY . .
 # image can be produced per environment by CI (see .github/workflows/ci-cd.yml).
 ARG VITE_API_BASE_URL=/api
 ENV VITE_API_BASE_URL=${VITE_API_BASE_URL}
+#
+# Frontend OIDC/demo configuration is also injected as build args so the local
+# `.env` never has to sit inside the build context (/.dockerignore now excludes
+# it — it holds PGPASSWORD/JWT_SECRET and used to be swept into `COPY . .`).
+# The values are public (they are embedded in the JS bundle by design); empty
+# defaults reproduce exactly what CI builds produce today, where no .env exists.
+# docker-compose.yml forwards these from the host .env (compose interpolation).
+ARG VITE_KEYCLOAK_URL=
+ARG VITE_KEYCLOAK_REALM=
+ARG VITE_KEYCLOAK_CLIENT_ID=
+ARG VITE_KEYCLOAK_REDIRECT_URI=
+ARG VITE_ENABLE_LOCAL_DEMO=
+ENV VITE_KEYCLOAK_URL=${VITE_KEYCLOAK_URL} \
+    VITE_KEYCLOAK_REALM=${VITE_KEYCLOAK_REALM} \
+    VITE_KEYCLOAK_CLIENT_ID=${VITE_KEYCLOAK_CLIENT_ID} \
+    VITE_KEYCLOAK_REDIRECT_URI=${VITE_KEYCLOAK_REDIRECT_URI} \
+    VITE_ENABLE_LOCAL_DEMO=${VITE_ENABLE_LOCAL_DEMO}
 RUN npm run build
 
 # ---- runtime stage ------------------------------------------------------------

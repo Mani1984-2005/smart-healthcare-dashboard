@@ -17,7 +17,7 @@ import {
 const router = Router();
 const ADMIN_ROLES = [ROLES.ADMIN, ROLES.HOSPITAL_ADMIN, ROLES.PLATFORM_ADMIN];
 
-router.post('/dev-token', issueDevToken); // dev-only; blocked in production
+router.post('/dev-token', issueDevToken); // dev-only; disabled by default (ENABLE_DEV_TOKEN_ENDPOINT=true), blocked in production/JWKS mode
 router.get('/me', authenticate, whoAmI);
 router.post('/logout', authenticate, logout);
 router.get('/roles', authenticate, requireRole(...ADMIN_ROLES), listRoles);

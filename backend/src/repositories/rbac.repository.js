@@ -50,6 +50,25 @@ export async function upsertUserFromToken({ subject, email, fullName }, client =
   return rows[0];
 }
 
+/**
+ * Server-side tenant binding: writes users.hospital_id from a trusted,
+ * verified token claim exactly once (first login). Subsequent mismatches are
+ * rejected by the caller (auth middleware), never silently overwritten here.
+ */
+export async function setUserHospitalId(userId, hospitalId, client = pool) {
+  const { rows } = await client.query(
+    `UPDATE users SET hospital_id = $2 WHERE id = $1 AND hospital_id IS NULL RETURNING *`,
+    [userId, hospitalId]
+  );
+  return rows[0] || null;
+}
+
+/** Total rows in the curated role_permissions matrix (fresh-install probe). */
+export async function countRolePermissions(client = pool) {
+  const { rows } = await client.query(`SELECT COUNT(*)::int AS cnt FROM role_permissions`);
+  return rows[0]?.cnt ?? 0;
+}
+
 export async function findRoleByName(name, client = pool) {
   const { rows } = await client.query(`SELECT * FROM roles WHERE name = $1`, [name]);
   return rows[0] || null;

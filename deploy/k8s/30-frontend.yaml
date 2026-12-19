@@ -11,10 +11,34 @@ spec:
     metadata:
       labels: { app: frontend }
     spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        # REQUIRED: /var/cache/nginx and /var/run are emptyDir mounts that
+        # HIDE the directories baked into nginx-unprivileged (owned by nginx).
+        # Without fsGroup the mount points stay root:root and nginx (UID 101)
+        # cannot create its client/proxy temp directories at startup
+        # ("mkdir() /var/cache/nginx/client_temp failed (13: Permission denied)").
+        # fsGroup 101 gives the mounts group 101 + group-write before start.
+        fsGroup: 101
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: frontend
           image: REGISTRY/medicare-pro-frontend:__TAG__
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
           ports: [{ containerPort: 8080 }]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: nginx-cache
+              mountPath: /var/cache/nginx
+            - name: nginx-run
+              mountPath: /var/run
           readinessProbe:
             httpGet: { path: /healthz, port: 8080 }
             initialDelaySeconds: 5
@@ -24,6 +48,13 @@ spec:
           resources:
             requests: { cpu: "100m", memory: "128Mi" }
             limits: { cpu: "500m", memory: "256Mi" }
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: nginx-cache
+          emptyDir: {}
+        - name: nginx-run
+          emptyDir: {}
 ---
 apiVersion: v1
 kind: Service
@@ -52,9 +83,6 @@ spec:
       http:
         paths:
           - path: /api
-            pathType: Prefix
-            backend: { service: { name: backend, port: { number: 5000 } } }
-          - path: /uploads
             pathType: Prefix
             backend: { service: { name: backend, port: { number: 5000 } } }
           - path: /

@@ -2,6 +2,54 @@
 # Azure Database for PostgreSQL) or an operator (CloudNativePG, Zalando
 # postgres-operator) over this StatefulSet, which is provided as a
 # self-contained baseline for smaller or on-prem clusters.
+#
+# C11 Stage 3 storage verification (offline — no cluster touched):
+#   * UID/GID 70 = the `postgres` user/group of postgres:16-alpine (Alpine
+#     package uid/gid 70; Debian-based images would be 999). runAsUser /
+#     runAsGroup / fsGroup are all 70, and the official entrypoint skips its
+#     root -> su-exec drop when already running as non-root, so initdb and
+#     postgres both execute as 70.
+#   * PGDATA is set to a SUBDIRECTORY of the PVC mount
+#     (/var/lib/postgresql/data/pgdata) — C11 Stage 3, verified offline
+#     against postgres-16 + kubelet sources (2026-12-19), user-approved:
+#       - kubelet fsGroup only does Lchown(path, -1, gid) then mode |= 0770 |
+#         setgid (k8s pkg/volume/volume_linux.go), so the mount root stays
+#         OWNED BY ROOT. Under runAsUser: 70 the entrypoint's
+#         `chmod 00700 "$PGDATA" || :` fails with EPERM (ignored) and its
+#         chown loop is skipped (uid != 0). initdb at the claim root then dies
+#         either on ext4's lost+found (pg_check_dir()==3 -> "directory exists
+#         but is not empty", exit 1) or on chmod EPERM (owner root, euid 70)
+#         — CrashLoopBackOff on any FRESH claim.
+#       - Conversely a correct 0700 data dir gets group-write re-applied by the
+#         kubelet on every pod restart (default fsGroupChangePolicy=Always),
+#         and checkDataDir() (postmaster.c, every startup) FATALs when
+#         st_mode & (S_IWGRP|S_IRWXO) != 0 -> "data directory has invalid
+#         permissions"; an owner != euid FATALs with "wrong ownership".
+#       - The subdir is created BY uid 70 inside the group-writable mount root
+#         (setgid bit inherited), so it lands as 70:70/0700 and passes both
+#         checkDataDir() checks; fsGroupChangePolicy: OnRootMismatch below
+#         makes later restarts skip the ownership walk entirely.
+#     A root-level data directory from an older deployment is NOT deleted by
+#     this change — migrate it first (no-op when the claim has no PG_VERSION):
+#       1. kubectl -n medicare-pro scale sts/postgres --replicas=0
+#       2. one-off pod on the same PVC (runAsUser 70, fsGroup 70):
+#            cd /var/lib/postgresql/data
+#            [ -f PG_VERSION ] || { echo "no legacy data at root"; exit 0; }
+#            mkdir -p pgdata
+#            for f in * .[!.]* ..?*; do
+#              case "$f" in pgdata|lost+found) continue;; esac
+#              [ -e "$f" ] && mv -- "$f" pgdata/
+#            done
+#          (mv = same-filesystem rename: instant, ownership preserved.
+#           lost+found stays at the root on purpose — initdb must not see it.
+#           Entries must be owned by 70:70 — the legacy root-run entrypoint
+#           chowned them; if `ls -ln` shows uid 0, fix ownership out-of-band
+#           (kubectl debug / privileged pod) before scaling back up.)
+#       3. kubectl -n medicare-pro scale sts/postgres --replicas=1
+#       4. verify pre-existing tables: psql -c '\dt'
+#   * Writable paths under readOnlyRootFilesystem: true are exactly
+#     /var/lib/postgresql/data (PVC), /tmp and /var/run/postgresql (emptyDir);
+#     fsGroup 70 makes the emptyDirs group-writable for UID 70.
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -16,11 +64,34 @@ spec:
     metadata:
       labels: { app: postgres }
     spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+        # REQUIRED: without this the kubelet re-applies group-write to the
+        # data dir on EVERY pod start (default policy = Always) and postgres
+        # refuses to boot (checkDataDir). With PGDATA in a subdir, the first
+        # walk only touches the mount root (already gid 70, group-writable),
+        # so subsequent starts skip the walk and the 0700 data dir is left
+        # untouched.
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: postgres
           image: postgres:16-alpine
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
           ports: [{ containerPort: 5432 }]
           env:
+            # Subdirectory of the mount below — see header comment for the
+            # full verification. initdb reads PGDATA from the environment when
+            # the entrypoint invokes it without -D (docker-entrypoint.sh:92).
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
             - name: POSTGRES_USER
               valueFrom: { secretKeyRef: { name: medicare-pro-secrets, key: PGUSER } }
             - name: POSTGRES_PASSWORD
@@ -30,6 +101,14 @@ spec:
           volumeMounts:
             - name: pgdata
               mountPath: /var/lib/postgresql/data
+            - name: tmp
+              mountPath: /tmp
+            - name: run
+              mountPath: /var/run/postgresql
+          # exec probe: kubelet expands $(POSTGRES_USER) from the container env
+          # (secret medicare-pro-secrets). Deliberately readiness-only — a
+          # liveness probe on a database risks restart loops during heavy load
+          # or failover; hang detection is left to the operator/PDB instead.
           readinessProbe:
             exec: { command: ["pg_isready", "-U", "$(POSTGRES_USER)"] }
             initialDelaySeconds: 5
@@ -37,6 +116,15 @@ spec:
           resources:
             requests: { cpu: "250m", memory: "512Mi" }
             limits: { cpu: "1", memory: "1Gi" }
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: run
+          emptyDir: {}
+  # StatefulSet PVC template: volumeClaimTemplates cannot be edited in place on
+  # an existing StatefulSet — resizing or changing accessModes/storageClass
+  # requires a documented migration. fsGroup 70 (pod securityContext above)
+  # is what grants the non-root postgres process write access to this claim.
   volumeClaimTemplates:
     - metadata: { name: pgdata }
       spec:

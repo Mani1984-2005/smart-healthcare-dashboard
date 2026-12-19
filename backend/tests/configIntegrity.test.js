@@ -34,6 +34,8 @@ const TRACKED_ENV_KEYS = [
   'AUTH_ENABLED',
   'KEYCLOAK_JWKS_URI',
   'KEYCLOAK_ISSUER',
+  'KEYCLOAK_AUDIENCE',
+  'STRICT_TENANT_ISOLATION',
   'CLIENT_ORIGIN',
 ];
 
@@ -333,5 +335,68 @@ describe('Phase 2.7 Configuration & Database Integrity', () => {
     assert.equal(out.dbMode, 'postgres');
     assert.equal(out.hasUrl, true);
     assert.equal(out.forcePglite, false);
+  });
+
+  it('14. Production requires explicit OIDC issuer, audience, JWKS URI, strict tenant isolation and auth', () => {
+    process.env.NODE_ENV = 'production';
+    delete process.env.DB_MODE;
+    process.env.AUTH_ENABLED = 'true';
+    process.env.KEYCLOAK_JWKS_URI = 'https://sso.example.org/realms/medicare/protocol/openid-connect/certs';
+    process.env.KEYCLOAK_ISSUER = 'https://sso.example.org/realms/medicare';
+    process.env.KEYCLOAK_AUDIENCE = 'medicare-pro-api';
+    process.env.STRICT_TENANT_ISOLATION = 'true';
+    process.env.PGPASSWORD = 'strong-prod-password';
+    process.env.CLIENT_ORIGIN = 'https://app.example.org';
+
+    // A complete, explicit production auth configuration validates cleanly.
+    const valid = validateProductionConfig();
+    assert.equal(valid.ok, true);
+    assert.deepEqual(valid.errors, []);
+
+    // Missing JWKS URI must fail (not merely warn).
+    delete process.env.KEYCLOAK_JWKS_URI;
+    let res = validateProductionConfig();
+    assert.equal(res.ok, false);
+    assert.ok(res.errors.some((e) => /KEYCLOAK_JWKS_URI/.test(e)));
+    process.env.KEYCLOAK_JWKS_URI = 'https://sso.example.org/realms/medicare/protocol/openid-connect/certs';
+
+    // Missing issuer must fail (previously only a warning).
+    delete process.env.KEYCLOAK_ISSUER;
+    res = validateProductionConfig();
+    assert.equal(res.ok, false);
+    assert.ok(res.errors.some((e) => /KEYCLOAK_ISSUER/.test(e)));
+    process.env.KEYCLOAK_ISSUER = 'https://sso.example.org/realms/medicare';
+
+    // Missing explicit audience must fail (default must not conceal misconfiguration).
+    delete process.env.KEYCLOAK_AUDIENCE;
+    res = validateProductionConfig();
+    assert.equal(res.ok, false);
+    assert.ok(res.errors.some((e) => /KEYCLOAK_AUDIENCE/.test(e)));
+    process.env.KEYCLOAK_AUDIENCE = 'medicare-pro-api';
+
+    // Strict tenant isolation explicitly disabled must fail.
+    process.env.STRICT_TENANT_ISOLATION = 'false';
+    res = validateProductionConfig();
+    assert.equal(res.ok, false);
+    assert.ok(res.errors.some((e) => /STRICT_TENANT_ISOLATION/.test(e)));
+    process.env.STRICT_TENANT_ISOLATION = 'true';
+
+    // Authentication disabled must fail.
+    process.env.AUTH_ENABLED = 'false';
+    res = validateProductionConfig();
+    assert.equal(res.ok, false);
+    assert.ok(res.errors.some((e) => /AUTH_ENABLED/.test(e)));
+
+    // Non-production preserves legacy behaviour: none of these are required
+    // (staged legacy NULL-tenant migration stays possible outside production).
+    process.env.NODE_ENV = 'development';
+    process.env.AUTH_ENABLED = 'false';
+    delete process.env.KEYCLOAK_JWKS_URI;
+    delete process.env.KEYCLOAK_ISSUER;
+    delete process.env.KEYCLOAK_AUDIENCE;
+    process.env.STRICT_TENANT_ISOLATION = 'false';
+    const dev = validateProductionConfig();
+    assert.equal(dev.ok, true);
+    assert.deepEqual(dev.errors, []);
   });
 });

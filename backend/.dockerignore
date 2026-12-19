@@ -1,6 +1,10 @@
 node_modules
 npm-debug.log
 uploads/
+# Never bake local prescription documents or the embedded PGlite dev database
+# into the image (C11 Stage 3: PHI + ~1.2k stray files were reaching `COPY . .`).
+private-prescription-uploads/
+.pgdata/
 .env
 .env.*
 !.env.example

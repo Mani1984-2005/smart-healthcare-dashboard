@@ -23,10 +23,12 @@ describe('Phase 1.3B — RBAC Permission Cache & Invalidation', () => {
     };
 
     try {
-      // 1. Transient failure -> falls back to defaults and does NOT poison cache
+      // 1. Transient failure -> FAILS CLOSED: deny (no default grant) and do
+      // NOT poison the cache (V-9: defaults on outage granted admin roles
+      // every permission and silently undid deliberate revocations).
       shouldFail = true;
-      const fallbackPerms = await resolvePermissions(['doctor']);
-      assert.ok(fallbackPerms.includes('patient:read'));
+      const deniedPerms = await resolvePermissions(['doctor']);
+      assert.deepEqual(deniedPerms, []);
       assert.equal(selectCount, 1);
 
       // 2. Recovery -> hits DB and populates cache

@@ -221,6 +221,9 @@ export function validateProductionConfig() {
   if ((process.env.AUTH_ENABLED || 'false').trim().toLowerCase() !== 'true') {
     errors.push('AUTH_ENABLED must be set to "true" in production.');
   }
+  if ((process.env.STRICT_TENANT_ISOLATION || '').trim().toLowerCase() !== 'true') {
+    errors.push('STRICT_TENANT_ISOLATION must be set to "true" in production.');
+  }
   const jwksUri = (process.env.KEYCLOAK_JWKS_URI || '').trim();
   if (!jwksUri) {
     errors.push('KEYCLOAK_JWKS_URI must be configured for RS256 OIDC verification in production.');
@@ -229,9 +232,13 @@ export function validateProductionConfig() {
   }
   const issuer = (process.env.KEYCLOAK_ISSUER || '').trim();
   if (!issuer) {
-    warnings.push('KEYCLOAK_ISSUER is unset; JWT issuer validation will not be enforced.');
+    errors.push('KEYCLOAK_ISSUER must be configured for OIDC issuer validation in production.');
   } else if (!isValidHttpUrl(issuer)) {
     errors.push('KEYCLOAK_ISSUER must be a valid http(s) URL.');
+  }
+  const audience = (process.env.KEYCLOAK_AUDIENCE || '').trim();
+  if (!audience) {
+    errors.push('KEYCLOAK_AUDIENCE must be explicitly configured in production; the default audience is not allowed.');
   }
   if (!process.env.DATABASE_URL && (!process.env.PGPASSWORD || process.env.PGPASSWORD === 'postgres')) {
     errors.push('PGPASSWORD must be set to a strong non-default secret in production.');

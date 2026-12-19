@@ -15,16 +15,37 @@ spec:
         app: db-migrate
     spec:
       restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: migrate
           image: REGISTRY/medicare-pro-backend:__TAG__
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
           command: ["node", "src/db/migrate.js"]
           envFrom:
             - configMapRef: { name: medicare-pro-config }
             - secretRef: { name: medicare-pro-migrator-secrets }
+          # No volumeMounts by design: migrate.js only READS the SQL files
+          # baked into the image (src/db/*.sql) and writes exclusively to
+          # PostgreSQL through medicare-pro-migrator-secrets. readOnlyRootFilesystem
+          # therefore needs no writable mount here (no /tmp, no storage PVC).
+          resources:
+            requests: { cpu: "100m", memory: "128Mi" }
+            limits: { cpu: "500m", memory: "256Mi" }
 ---
-# Default-deny between namespaces; only allow backend runtime and authorized
-# db-migrate Job pods to reach postgres on TCP 5432.
+# Postgres-scoped ingress allow-list (NOT a namespace-wide default-deny):
+# every pod selecting app: postgres gets Ingress policyType with exactly two
+# allowed peers — backend runtime pods and db-migrate Job pods — on TCP 5432.
+# Everything else reaching postgres is denied; ingress to frontend/backend and
+# all EGRESS (e.g. backend -> Keycloak/JWKS, cdn.jsdelivr.net for Tesseract
+# traineddata) remain unrestricted and are tracked as follow-up hardening.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

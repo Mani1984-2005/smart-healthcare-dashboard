@@ -15,6 +15,7 @@ const origNodeEnv = process.env.NODE_ENV;
 const origAuthEnabled = process.env.AUTH_ENABLED;
 const origDevSecret = process.env.DEV_JWT_SECRET;
 const origJwksUri = process.env.KEYCLOAK_JWKS_URI;
+const origDevTokenEnabled = process.env.ENABLE_DEV_TOKEN_ENDPOINT;
 const origPgHost = process.env.PGHOST;
 const origPgPort = process.env.PGPORT;
 
@@ -82,6 +83,8 @@ after(async () => {
   else process.env.DEV_JWT_SECRET = origDevSecret;
   if (origJwksUri === undefined) delete process.env.KEYCLOAK_JWKS_URI;
   else process.env.KEYCLOAK_JWKS_URI = origJwksUri;
+  if (origDevTokenEnabled === undefined) delete process.env.ENABLE_DEV_TOKEN_ENDPOINT;
+  else process.env.ENABLE_DEV_TOKEN_ENDPOINT = origDevTokenEnabled;
   if (origPgHost === undefined) delete process.env.PGHOST;
   else process.env.PGHOST = origPgHost;
   if (origPgPort === undefined) delete process.env.PGPORT;
@@ -202,6 +205,8 @@ describe('Security & RBAC enforcement across protected routes', () => {
   test('dev-token endpoint is disabled in production and rejects system role in development', async () => {
     process.env.NODE_ENV = 'production';
     process.env.AUTH_ENABLED = 'true';
+    // Even an explicit opt-in must not enable the endpoint in production.
+    process.env.ENABLE_DEV_TOKEN_ENDPOINT = 'true';
     const prodRes = await fetch(`${baseUrl}/api/auth/dev-token`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -217,6 +222,87 @@ describe('Security & RBAC enforcement across protected routes', () => {
       body: JSON.stringify({ roles: ['system'] }),
     });
     assert.equal(sysRes.status, 400);
+  });
+
+  test('dev-token endpoint is disabled by default outside production', async () => {
+    process.env.NODE_ENV = 'development';
+    process.env.AUTH_ENABLED = 'false';
+    delete process.env.KEYCLOAK_JWKS_URI;
+    delete process.env.ENABLE_DEV_TOKEN_ENDPOINT;
+
+    const res = await fetch(`${baseUrl}/api/auth/dev-token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ roles: ['doctor'] }),
+    });
+    assert.equal(res.status, 403);
+    const json = await res.json();
+    assert.equal(json.success, false);
+    assert.equal(json.error.code, 'FORBIDDEN');
+    assert.match(json.error.message, /ENABLE_DEV_TOKEN_ENDPOINT/);
+  });
+
+  test('dev-token endpoint issues tokens when explicitly opted in for local development', async () => {
+    process.env.NODE_ENV = 'development';
+    process.env.AUTH_ENABLED = 'false';
+    delete process.env.KEYCLOAK_JWKS_URI;
+    process.env.ENABLE_DEV_TOKEN_ENDPOINT = 'true';
+
+    const res = await fetch(`${baseUrl}/api/auth/dev-token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        roles: ['doctor'],
+        hospitalId: '11111111-1111-4111-8111-111111111111',
+      }),
+    });
+    assert.equal(res.status, 200);
+    const json = await res.json();
+    assert.equal(json.success, true);
+    assert.equal(typeof json.data.accessToken, 'string');
+    assert.ok(json.data.accessToken.length > 0);
+    assert.deepEqual(json.data.roles, ['doctor']);
+    assert.equal(json.data.hospitalId, '11111111-1111-4111-8111-111111111111');
+  });
+
+  test('dev-token endpoint is unavailable when Keycloak JWKS is configured', async () => {
+    process.env.NODE_ENV = 'development';
+    process.env.AUTH_ENABLED = 'true';
+    process.env.KEYCLOAK_JWKS_URI = 'https://sso.example.org/realms/medicare/protocol/openid-connect/certs';
+    process.env.ENABLE_DEV_TOKEN_ENDPOINT = 'true';
+
+    const res = await fetch(`${baseUrl}/api/auth/dev-token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ roles: ['doctor'] }),
+    });
+    assert.equal(res.status, 403);
+    const json = await res.json();
+    assert.equal(json.success, false);
+    assert.equal(json.error.code, 'FORBIDDEN');
+    assert.match(json.error.message, /KEYCLOAK_JWKS_URI/);
+
+    delete process.env.KEYCLOAK_JWKS_URI;
+  });
+
+  test('dev-token endpoint rejects privileged roles even when enabled', async () => {
+    process.env.NODE_ENV = 'development';
+    process.env.AUTH_ENABLED = 'false';
+    delete process.env.KEYCLOAK_JWKS_URI;
+    process.env.ENABLE_DEV_TOKEN_ENDPOINT = 'true';
+
+    for (const role of ['platform_admin', 'admin', 'system']) {
+      const res = await fetch(`${baseUrl}/api/auth/dev-token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ roles: [role] }),
+      });
+      assert.equal(res.status, 400, `role "${role}" must not be issuable via dev-token`);
+      const json = await res.json();
+      assert.equal(json.success, false);
+      assert.equal(json.error.code, 'BAD_REQUEST');
+      assert.ok(!json.data, 'no token may be returned for rejected roles');
+    }
   });
 });
 

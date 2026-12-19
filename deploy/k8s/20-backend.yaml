@@ -11,24 +11,66 @@ spec:
     metadata:
       labels: { app: backend }
     spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        # fsGroup 1001 is what makes BOTH PersistentVolumeClaims writable by the
+        # non-root `medcare` user (GID 1001, backend/Dockerfile): kubelet chowns
+        # the volume root to group 1001 and adds group write (plus the setgid
+        # bit) before the container starts. Requires a CSI driver that supports
+        # fsGroup ownership management for the RWX storage class in use.
+        fsGroup: 1001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: backend
           image: REGISTRY/medicare-pro-backend:__TAG__
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
           ports: [{ containerPort: 5000 }]
           envFrom:
             - configMapRef: { name: medicare-pro-config }
             - secretRef: { name: medicare-pro-secrets }
           volumeMounts:
+            # Legacy upload root (multer destination for /api/prescriptions/upload)
             - name: uploads
               mountPath: /data/uploads
+            # PRIVATE prescription OCR storage (multer destination for
+            # /api/prescription-uploads + preprocessed derivatives). A separate
+            # PVC so PHI never lands in the public /data/uploads tree and so the
+            # read-only root filesystem stays read-only everywhere else.
+            - name: private-uploads
+              mountPath: /data/private-prescription-uploads
+            # Ghostscript PDF page rendering uses os.tmpdir() (ocr.service.js).
+            - name: tmp
+              mountPath: /tmp
+          # Probe budget note: kubelet probes have no X-Forwarded-For header, so
+          # they are keyed on the NODE IP by express-rate-limit (apiLimiter,
+          # RATE_LIMIT_API_MAX=300 / 15 min). Readiness (15 s) + liveness (30 s)
+          # = 90 probe requests / 15 min per replica, i.e. <= 270 for three
+          # replicas co-located on one node. Scaling beyond three replicas per
+          # node requires an owner-approved dedicated health rate limiter
+          # (documented follow-up — the shared limiter is NOT weakened here).
           readinessProbe:
-            httpGet: { path: /api/health, port: 5000 }
+            # DB-aware: 503 while PostgreSQL is unreachable (the legacy
+            # /api/health always returned 200, so unhealthy pods stayed Ready).
+            httpGet: { path: /api/health/ready, port: 5000 }
             initialDelaySeconds: 10
-            periodSeconds: 10
+            periodSeconds: 15
+            timeoutSeconds: 3
+            failureThreshold: 3
           livenessProbe:
-            httpGet: { path: /api/health, port: 5000 }
-            initialDelaySeconds: 20
-            periodSeconds: 20
+            # Event-loop only: never touches PostgreSQL, so a DB outage can no
+            # longer trigger a liveness-failure restart storm.
+            httpGet: { path: /api/health/live, port: 5000 }
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            timeoutSeconds: 3
+            failureThreshold: 3
           resources:
             requests: { cpu: "200m", memory: "384Mi" }
             limits: { cpu: "1", memory: "1Gi" }
@@ -38,11 +80,32 @@ spec:
         # Blob Storage + a signed-URL upload flow at true hospital scale.
         - name: uploads
           persistentVolumeClaim: { claimName: uploads-pvc }
+        # Dedicated PHI store: RWX because replicas > 1 must share it, and the
+        # backend runs with readOnlyRootFilesystem: true so this mount (plus
+        # /tmp) are the ONLY writable paths. Backups: see docs/BACKUP_AND_RECOVERY.md.
+        - name: private-uploads
+          persistentVolumeClaim: { claimName: private-prescription-uploads-pvc }
+        - name: tmp
+          emptyDir: {}
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: uploads-pvc
+  namespace: medicare-pro
+spec:
+  accessModes: ["ReadWriteMany"]
+  resources: { requests: { storage: 50Gi } }
+---
+# Private prescription documents (OCR originals + preprocessed derivatives).
+# Kept as a SEPARATE claim from uploads-pvc so it can be given its own
+# encryption class, retention policy and backup schedule. Size is a baseline —
+# tune with the operator; it must not be smaller than uploads-pvc because the
+# primary upload flow now writes here.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: private-prescription-uploads-pvc
   namespace: medicare-pro
 spec:
   accessModes: ["ReadWriteMany"]

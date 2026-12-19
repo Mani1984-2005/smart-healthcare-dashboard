@@ -125,9 +125,25 @@ describe('Offline Backup Export Utility & Protected Export Endpoints', () => {
     process.env.NODE_ENV = 'test';
     delete process.env.KEYCLOAK_JWKS_URI;
 
-    const doctorToken = mintDevToken({ subject: 'doc-export', roles: [ROLES.DOCTOR] });
+    const hospRes = await pool.query(
+      `INSERT INTO hospitals (code, name) VALUES ('EXP-HOSP-1', 'Export Hospital') RETURNING id`
+    );
+    const exportHospitalId = hospRes.rows[0].id;
+    // Seed the real user row the mocked token subject maps to, so FK-checked
+    // writes (audit logs, hospital binding) behave as they do in production.
+    await pool.query(
+      `INSERT INTO users (id, full_name, email, role)
+       VALUES ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'Dr. Export', 'doc@hospital.local', 'doctor')
+       ON CONFLICT (id) DO NOTHING`
+    );
+    const doctorToken = mintDevToken({
+      subject: 'doc-export',
+      roles: [ROLES.DOCTOR],
+      hospitalId: exportHospitalId,
+    });
 
-    pool.query = async (sql) => {
+    const origQuery = pool.query.bind(pool);
+    pool.query = async (sql, params) => {
       const text = String(sql);
       if (text.includes('FROM users') || text.includes('INTO users')) {
         return {
@@ -214,7 +230,10 @@ describe('Offline Backup Export Utility & Protected Export Endpoints', () => {
           ],
         };
       }
-      return { rows: [] };
+      // Unmatched SQL (RBAC permission reads, hospital binding, audit writes)
+      // falls through to the real database so tenant/RBAC middleware behave
+      // exactly as they do in production.
+      return origQuery(sql, params);
     };
 
     await withServer(async (baseUrl) => {

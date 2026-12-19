@@ -4,8 +4,8 @@ import {
   assertPrescriptionAccess,
   assertTenantOwnership,
   isPatientScopedCaller,
-  isPlatformAdmin,
   requireVerifiedPatientId,
+  resolveTenantListContext,
 } from '../services/tenantGuard.service.js';
 import { AppError } from '../utils/AppError.js';
 import * as patientsService from '../services/patients.service.js';
@@ -38,13 +38,7 @@ const PATIENT_EXPORT_COLUMNS = [
 ];
 
 export const createPatient = asyncHandler(async (req, res) => {
-  const authHospitalId = req.hospitalId || req.user?.hospital_id || null;
-  const platformAdmin = isPlatformAdmin(req.roles);
-  const strictMode = (process.env.STRICT_TENANT_ISOLATION || 'false').trim().toLowerCase() === 'true';
-
-  if (strictMode && req.authMode === 'keycloak' && !platformAdmin && !authHospitalId) {
-    throw new AppError('Access denied: hospital tenant context is required.', 403, 'CROSS_TENANT_ACCESS');
-  }
+  const { hospitalId: authHospitalId, platformAdmin } = resolveTenantListContext(req);
 
   // Never trust client-supplied hospitalId when an authenticated hospital context exists.
   const effectiveHospitalId = authHospitalId
@@ -125,13 +119,7 @@ export const listPatients = asyncHandler(async (req, res) => {
       ? true
       : isActive === 'true';
 
-  const authHospitalId = req.hospitalId || req.user?.hospital_id || null;
-  const platformAdmin = isPlatformAdmin(req.roles);
-  const strictMode = (process.env.STRICT_TENANT_ISOLATION || 'false').trim().toLowerCase() === 'true';
-
-  if (strictMode && req.authMode === 'keycloak' && !platformAdmin && !authHospitalId) {
-    throw new AppError('Access denied: hospital tenant context is required.', 403, 'CROSS_TENANT_ACCESS');
-  }
+  const { hospitalId: authHospitalId, platformAdmin } = resolveTenantListContext(req);
 
   const patientId = isPatientScopedCaller(req) ? requireVerifiedPatientId(req) : undefined;
   const result = await patientsService.listPatients({
@@ -160,13 +148,7 @@ export const exportPatients = asyncHandler(async (req, res) => {
       ? true
       : isActive === 'true';
 
-  const authHospitalId = req.hospitalId || req.user?.hospital_id || null;
-  const platformAdmin = isPlatformAdmin(req.roles);
-  const strictMode = (process.env.STRICT_TENANT_ISOLATION || 'false').trim().toLowerCase() === 'true';
-
-  if (strictMode && req.authMode === 'keycloak' && !platformAdmin && !authHospitalId) {
-    throw new AppError('Access denied: hospital tenant context is required.', 403, 'CROSS_TENANT_ACCESS');
-  }
+  const { hospitalId: authHospitalId, platformAdmin } = resolveTenantListContext(req);
 
   const patientId = isPatientScopedCaller(req) ? requireVerifiedPatientId(req) : undefined;
   const result = await patientsService.listPatients({

@@ -25,6 +25,11 @@ describe('Phase 1.3E Stage 4A — Analytics Dashboard Optimization', () => {
     process.env.NODE_ENV = 'test';
     delete process.env.KEYCLOAK_JWKS_URI;
 
+    const hospRes = await pool.query(
+      `INSERT INTO hospitals (code, name) VALUES ('ANL-HOSP-1', 'Analytics Hospital') RETURNING id`
+    );
+    const analyticsHospitalId = hospRes.rows[0].id;
+
     const docUser = await upsertUserFromToken({
       subject: 'sub-analytics-doc-1',
       email: 'analytics.doc@medicare.local',
@@ -36,6 +41,7 @@ describe('Phase 1.3E Stage 4A — Analytics Dashboard Optimization', () => {
       email: 'analytics.doc@medicare.local',
       fullName: 'Dr Analytics',
       roles: [ROLES.DOCTOR],
+      hospitalId: analyticsHospitalId,
     });
 
     const patUser = await upsertUserFromToken({

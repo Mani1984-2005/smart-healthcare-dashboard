@@ -223,3 +223,75 @@ Acceptance criteria scoring (equal weight, strict: partial = 0.5):
 - **Required owner decisions:** (1) approve/retain cleanup candidates H5/L6/L7; (2) accept or reject M5 synchronous architecture exception; (3) provide/authorize canonical PaddleOCR service + token and re-run live tests; (4) staging Keycloak live-realm verification before production activation.
 
 **Module 2 must not begin until Module 1 receives final acceptance.**
+
+---
+
+## 9. External Integration & Security Acceptance Addendum
+
+**Checkpoint verified:** `4301a228e018c743923ab3e9447773168a47bd6f` (`feat/medicare-voice-intelligence-integration`).  
+**Scope:** Read-only external integration verification, dependency audit, legacy reference re-verification, and M5 constant verification. No files deleted, no live realms or databases modified, no OCR worker added, no Module 2 work started.
+
+### 9.1 Keycloak Staging Verification
+
+- **Code & config audit** ([authEnv.js](file:///E:/MediCare-Pro/smart-healthcare-dashboard/backend/src/config/authEnv.js), [keycloakAdapter.service.js](file:///E:/MediCare-Pro/smart-healthcare-dashboard/backend/src/services/keycloakAdapter.service.js), [auth.js](file:///E:/MediCare-Pro/smart-healthcare-dashboard/backend/src/middleware/auth.js), [tokenRevocation.service.js](file:///E:/MediCare-Pro/smart-healthcare-dashboard/backend/src/services/tokenRevocation.service.js), [oidcClient.js](file:///E:/MediCare-Pro/smart-healthcare-dashboard/src/auth/oidcClient.js)):
+  - OIDC algorithm allowlist restricted to `RS256`, `RS384`, `RS512`, `ES256`, `ES384`, `PS256` with `createRemoteJWKSet` + `issuer` + `audience` checks.
+  - Production fail-closed verified: `AUTH_ENABLED=false` + `NODE_ENV=production` returns `503 AUTH_REQUIRED`; missing `KEYCLOAK_JWKS_URI` in production returns `503 AUTH_REQUIRED`; dev HS256 fallback and `/api/auth/dev-token` are disabled in production; `users.patient_id` never falls back to JWT `patient_id` in production (conflicting claims return `403 FORBIDDEN`).
+  - Token revocation checks PostgreSQL `revoked_tokens` (SHA-256 hash + `jti`); in-memory fallback is non-production only.
+  - Frontend `oidcClient.js` uses Authorization Code + PKCE (`S256`) without `client_secret`, validates `state`, `nonce`, `iss`, `aud`, `exp`, and keeps access/refresh tokens strictly in memory.
+- **Environment & deployment findings (no secrets printed):**
+  - `.env`: `NODE_ENV` absent, `AUTH_ENABLED=false`, `KEYCLOAK_ISSUER`, `KEYCLOAK_AUDIENCE`, `KEYCLOAK_JWKS_URI`, `KEYCLOAK_ROLES_CLAIM`, `KEYCLOAK_CLIENT_ROLES_CLAIM`, `VITE_KEYCLOAK_URL`, `VITE_KEYCLOAK_REALM`, `VITE_KEYCLOAK_CLIENT_ID` empty, `DEV_JWT_SECRET` empty, `VITE_OIDC_AUTHORITY` absent.
+  - `docker-compose.yml` passes `KEYCLOAK_ISSUER`, `KEYCLOAK_AUDIENCE`, `KEYCLOAK_JWKS_URI` (lines 62–64).
+  - `deploy/k8s/00-namespace-config.yaml` and `deploy/k8s/20-backend.yaml` **do not yet declare `AUTH_ENABLED` or `KEYCLOAK_*`** — must be populated before K8s staging/production cutover.
+  - Local port probe: `127.0.0.1:8180` and `8443` closed; `127.0.0.1:8080` is occupied by local `AgentService` (timed out on `/realms/medicare-pro/.well-known/openid-configuration`), **not Keycloak**.
+- **Tests executed in this pass:**
+  - `node --import ./backend/tests/helpers/testEnv.js --test backend/tests/enterpriseSecurity.test.js backend/tests/phase10IntegrationSecurity.test.js backend/tests/productionHardening.test.js backend/tests/rbacConsolidation.test.js backend/tests/searchTenantIsolation.test.js backend/tests/tenantIsolationClosure.test.js` → **`20 passed, 0 failed, 0 skipped`** (`exit 0`, 14.39 s). Covers expired JWT `401`, revoked JWT `401 TOKEN_REVOKED`, inactive user `403 USER_DISABLED`, RBAC matrix, immediate role revocation, cross-tenant `403 CROSS_TENANT_ACCESS`, missing/invalid tenant fail-closed, patient IDOR closure, and production config fail-closed.
+  - `node --test tests/oidcAuth.test.js` → **`5 passed, 0 failed, 0 skipped`** (`exit 0`, 0.29 s). Covers PKCE exchange without `client_secret`, invalid `state`/`nonce` rejection, refresh deduplication, and in-memory-only token storage.
+- **Status:** **CODE & AUTOMATED SECURITY TESTS PASS; LIVE STAGING KEYCLOAK REALM NOT YET VERIFIED** (external dependency pending staging URL/realm provisioning).
+
+### 9.2 PaddleOCR Service Readiness & Dependency Request
+
+- **Configuration & discovery audit:**
+  - `.env`: `OCR_ENGINE=paddleocr`, `OCR_FALLBACK_TO_TESSERACT=false`, `PADDLEOCR_URL=http://127.0.0.1:8001`, `PADDLEOCR_API_TOKEN=<empty>`.
+  - `docker-compose.yml` (lines 55–59) forwards `OCR_ENGINE`, `PADDLEOCR_URL`, `PADDLEOCR_API_TOKEN`, `OCR_FALLBACK_TO_TESSERACT`, `OCR_LANG` but **defines no PaddleOCR service container**.
+  - `deploy/k8s/00-namespace-config.yaml` defines only `OCR_LANG: "eng"` (line 19) and **omits `OCR_ENGINE` and `PADDLEOCR_*`**.
+  - No PaddleOCR service source code, `Dockerfile`, or owner specification exists in the repository; `127.0.0.1:8001` has no listener (`listening=False`).
+  - Live test re-check: `node --import ./backend/tests/helpers/testEnv.js --test backend/tests/prescriptionUploads.live.test.js` → **`0 passed, 0 failed, 4 skipped`** (`exit 0`; 3 skipped due to unreachable PaddleOCR service, 1 skipped due to unset `TEST_DATABASE_URL`). Not marked passed.
+- **Formal PaddleOCR Dependency Request (for infrastructure/service owner):**
+  - **Endpoint:** Internal HTTP base URL (`PADDLEOCR_URL`, currently defaulted to `http://127.0.0.1:8001`).
+  - **Health endpoint:** `GET {PADDLEOCR_URL}/health` returning HTTP `200` when the engine is ready.
+  - **OCR endpoint:** `POST {PADDLEOCR_URL}/ocr` accepting `multipart/form-data` with field `file` (`image/jpeg`, `image/png`, `image/webp`) and header `X-API-Key: <PADDLEOCR_API_TOKEN>`.
+  - **Auth contract:** Reject missing/invalid `X-API-Key` with HTTP `401`.
+  - **Response contract:** JSON `{ "success": true, "text": "<string>", "confidence": <number|null>, "line_count": <number|null> }`.
+  - **Timeout / SLA:** Must complete within the client abort limit of `120 s` (`AbortSignal.timeout(120000)` in `backend/src/services/ocr.service.js:146`).
+  - **Deployment details needed:** Designated service owner, staging/prod URL, secret provisioning path for `PADDLEOCR_API_TOKEN`, and CPU/GPU capacity plan.
+  - **Acceptance verification command:** `TEST_DATABASE_URL=<disposable-pg-url> PADDLEOCR_URL=<url> PADDLEOCR_API_TOKEN=<token> node --import ./backend/tests/helpers/testEnv.js --test backend/tests/prescriptionUploads.live.test.js` (must report **`4 passed, 0 failed, 0 skipped`**).
+
+### 9.3 Legacy Cleanup Re-Verification (No Deletions Performed)
+
+All candidates from [MODULE_1_CLEANUP_APPROVAL_REQUEST.md](file:///E:/MediCare-Pro/smart-healthcare-dashboard/MODULE_1_CLEANUP_APPROVAL_REQUEST.md) remain intact pending explicit owner approval:
+
+- **H5 — Legacy queue/Firebase backend stack:** Still present (`backend/routes/queue.js`, `controllers/queueController.js`, `services/queueService.js`, `middleware/authMiddleware.js`, `config/firebaseAdmin.js`). **Updated reference finding:** in addition to `backend/tests/navigationConsolidation.test.js` (lines 15–19), `backend/tests/queueHttp.test.js`, and `backend/tests/queueWorkflow.test.js`, root `tests/queueHttp.test.js` and `tests/queueWorkflow.test.js` also import from `../backend/routes/queue.js` and `../backend/services/queueService.js`. Atomic removal must update all five test files if approved.
+- **H5 — `voice-intelligence/`:** `33` tracked files remain present; no active runtime refs.
+- **H5 — `part1/`–`part3c/`:** `281` tracked files remain present; no active runtime refs.
+- **L6 — `backend/schema_enterprise.sql`:** Confirmed byte-identical to canonical `backend/src/db/schema_enterprise.sql` (SHA-256 `DFA5CEA77986F4EB3F56110004DF50EB2E9F0C8B40048C29C73C2EE2FA5E8033`). Safe deletion candidate pending approval.
+- **L7 — 14 tracked root artifacts:** Confirmed all 14 exist and are Git-tracked (`patch.zlib.b64`, `0001-feat-sync-AI-Studio-navigation-improvements.patch`, `navigation-sync-20261010.bundle`, `part1-tree.txt`, `src-tree.txt`, `redeploy.txt`, `metadata.json`, `firebase-blueprint.json`, `firestore.rules`, and 5 `medicare-pro-part*.zip`).
+- **MUST RETAIN — `firebase-applet-config.json`:** Confirmed actively imported by `src/firebase.js:4`.
+
+### 9.4 M5 Synchronous OCR/AI Architecture Exception Verification
+
+Verified directly in source code (no worker/queue added):
+- [requestContext.js](file:///E:/MediCare-Pro/smart-healthcare-dashboard/backend/src/middleware/requestContext.js#L80-L129): Default request timeout `REQUEST_TIMEOUT_MS` = `30000 ms`; `/api/prescription-uploads` and `/api/prescriptions/upload` routes enforce `Math.max(defaultTimeout, 90000)` (`>= 90 s`). Single `504 GATEWAY_TIMEOUT` response enforced via `res.json`/`res.send` guards; underlying DB/OCR/AI work is **not cancelled**.
+- [ocr.service.js](file:///E:/MediCare-Pro/smart-healthcare-dashboard/backend/src/services/ocr.service.js#L140-L147): PaddleOCR `fetch` uses `AbortSignal.timeout(120000)` (`120 s`).
+
+### 9.5 Updated Acceptance Status (Post-Verification)
+
+- **Formal acceptance gate: NOT PASSED** (external dependencies and owner decisions still open).
+- **Exact strict acceptance score: 80%** (unchanged: 6 met, 4 partial at 0.5 — criteria #2, #6, #7, #8).
+- **Estimated remediation completion: ~94%** (all code-level remediation and automated security tests verified green; remaining gaps are external/owner-gated).
+- **Remaining blockers to reach 100% Module 1 acceptance:**
+  1. Provision staging Keycloak realm + configure `KEYCLOAK_*` / `VITE_KEYCLOAK_*` (and K8s manifests) for live-realm verification.
+  2. Fulfill PaddleOCR dependency request (owner, staging URL, `X-API-Key` token) and pass `4/4` live tests in `prescriptionUploads.live.test.js`.
+  3. Owner decision (approve atomic removal or formally retain) for H5/L6/L7 cleanup candidates.
+  4. Owner acceptance (or redesign approval) for M5 synchronous OCR/AI timeout/cancellation limitation.
+
+**Module 2 remains paused pending final Module 1 acceptance.**

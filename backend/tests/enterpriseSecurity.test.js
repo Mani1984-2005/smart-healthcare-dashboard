@@ -24,6 +24,8 @@ const ORIGINAL_ENV = {
   AUTH_ENABLED: process.env.AUTH_ENABLED,
   NODE_ENV: process.env.NODE_ENV,
   KEYCLOAK_JWKS_URI: process.env.KEYCLOAK_JWKS_URI,
+  KEYCLOAK_ISSUER: process.env.KEYCLOAK_ISSUER,
+  KEYCLOAK_AUDIENCE: process.env.KEYCLOAK_AUDIENCE,
   PGPASSWORD: process.env.PGPASSWORD,
   CLIENT_ORIGIN: process.env.CLIENT_ORIGIN,
   STRICT_TENANT_ISOLATION: process.env.STRICT_TENANT_ISOLATION,
@@ -339,15 +341,26 @@ describe('Phase 4.6 Enterprise Security, Multi-Tenant Isolation & Observability 
     delete process.env.DB_MODE;
     process.env.AUTH_ENABLED = 'false';
     delete process.env.KEYCLOAK_JWKS_URI;
+    delete process.env.KEYCLOAK_ISSUER;
+    delete process.env.KEYCLOAK_AUDIENCE;
+    process.env.STRICT_TENANT_ISOLATION = 'false';
     process.env.PGPASSWORD = 'postgres';
     process.env.CLIENT_ORIGIN = '*';
 
     const invalid = validateProductionConfig();
     assert.equal(invalid.ok, false);
     assert.ok(invalid.errors.length >= 4);
+    assert.ok(invalid.errors.some((e) => /AUTH_ENABLED/.test(e)));
+    assert.ok(invalid.errors.some((e) => /KEYCLOAK_JWKS_URI/.test(e)));
+    assert.ok(invalid.errors.some((e) => /KEYCLOAK_ISSUER/.test(e)));
+    assert.ok(invalid.errors.some((e) => /KEYCLOAK_AUDIENCE/.test(e)));
+    assert.ok(invalid.errors.some((e) => /STRICT_TENANT_ISOLATION/.test(e)));
 
     process.env.AUTH_ENABLED = 'true';
     process.env.KEYCLOAK_JWKS_URI = 'https://sso.hospital.org/realms/medicare/protocol/openid-connect/certs';
+    process.env.KEYCLOAK_ISSUER = 'https://sso.hospital.org/realms/medicare';
+    process.env.KEYCLOAK_AUDIENCE = 'medicare-pro-api';
+    process.env.STRICT_TENANT_ISOLATION = 'true';
     process.env.PGPASSWORD = 'strong-unique-prod-password';
     process.env.CLIENT_ORIGIN = 'https://medicare.hospital.org';
 
