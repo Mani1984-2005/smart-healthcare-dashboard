@@ -9,6 +9,17 @@ import http from 'node:http';
 const CHROME_PATH = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 const HAS_CHROME = fs.existsSync(CHROME_PATH);
 const HAS_DIST = fs.existsSync(path.join(process.cwd(), 'dist', 'index.html'));
+const DEVTOOLS_TIMEOUT_MS = 8000;
+
+function withTimeout(promise, label, timeoutMs = DEVTOOLS_TIMEOUT_MS) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
 
 function serveDistStatic() {
   const distDir = path.join(process.cwd(), 'dist');
@@ -42,10 +53,10 @@ function serveDistStatic() {
 
 async function connectCdp(wsUrl) {
   const ws = new WebSocket(wsUrl);
-  await new Promise((resolve, reject) => {
+  await withTimeout(new Promise((resolve, reject) => {
     ws.addEventListener('open', resolve, { once: true });
     ws.addEventListener('error', reject, { once: true });
-  });
+  }), 'Chrome DevTools WebSocket connection');
   let idSeq = 1;
   const pending = new Map();
   const events = [];
@@ -61,11 +72,11 @@ async function connectCdp(wsUrl) {
     }
   });
   const send = (method, params = {}) =>
-    new Promise((resolve, reject) => {
+    withTimeout(new Promise((resolve, reject) => {
       const id = idSeq++;
       pending.set(id, { resolve, reject });
       ws.send(JSON.stringify({ id, method, params }));
-    });
+    }), `Chrome DevTools ${method} command`);
   const evalJs = async (expression) => {
     const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
     if (r.exceptionDetails) {
@@ -97,6 +108,9 @@ describe('Mission 10 — Real Headless Chrome Browser E2E Verification', { skip:
           [
             '--headless=new',
             '--disable-gpu',
+            '--disable-extensions',
+            '--disable-background-networking',
+            '--disable-default-apps',
             '--no-first-run',
             '--no-default-browser-check',
             '--remote-debugging-port=0',
@@ -127,7 +141,13 @@ describe('Mission 10 — Real Headless Chrome Browser E2E Verification', { skip:
     try {
       const launched = await launchBrowser();
       chromeProc = launched.proc;
-      const pages = await (await fetch(`http://127.0.0.1:${launched.port}/json/list`)).json();
+      const response = await withTimeout(
+        fetch(`http://127.0.0.1:${launched.port}/json/list`, {
+          signal: AbortSignal.timeout(DEVTOOLS_TIMEOUT_MS),
+        }),
+        'Chrome DevTools target discovery'
+      );
+      const pages = await withTimeout(response.json(), 'Chrome DevTools target response');
       const pageTarget = pages.find((p) => p.type === 'page') || pages[0];
       cdp = await connectCdp(pageTarget.webSocketDebuggerUrl);
       await cdp.send('Page.enable');
@@ -191,7 +211,7 @@ describe('Mission 10 — Real Headless Chrome Browser E2E Verification', { skip:
     assert.equal(uncaught.length, 0, 'Expected zero uncaught runtime exceptions');
   });
 
-  it('navigates to /login, verifies OIDC/Google/RememberMe/PhoneOTP UI, and checks 6 responsive viewports', async (t) => {
+  it('navigates to /login, verifies OIDC/Google/RememberMe/PhoneOTP UI, and checks 8 responsive viewports', async (t) => {
     if (browserSkipReason) return t.skip(browserSkipReason);
     await cdp.evalJs(`(() => {
       const btn = Array.from(document.querySelectorAll('button')).find(b => b.innerText.includes('Login'));
@@ -238,6 +258,8 @@ describe('Mission 10 — Real Headless Chrome Browser E2E Verification', { skip:
     const viewports = [
       { name: 'desktop', width: 1440, height: 900, mobile: false },
       { name: 'laptop', width: 1280, height: 800, mobile: false },
+      { name: 'laptop-1366', width: 1366, height: 768, mobile: false },
+      { name: 'desktop-1920', width: 1920, height: 1080, mobile: false },
       { name: 'tablet-landscape', width: 1024, height: 768, mobile: false },
       { name: 'tablet-portrait', width: 768, height: 1024, mobile: true },
       { name: 'mobile-390', width: 390, height: 844, mobile: true },
