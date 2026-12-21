@@ -139,9 +139,13 @@ export function getOcrEngineInfo() {
   };
 }
 
+const TESSERACT_CACHE_DIR = path.join(os.tmpdir(), 'medicare-tesseract-cache');
+
 async function getWorker() {
   if (!workerPromise) {
-    workerPromise = createWorker(env.ocrLang)
+    workerPromise = fs
+      .mkdir(TESSERACT_CACHE_DIR, { recursive: true })
+      .then(() => createWorker(env.ocrLang, 1, { cachePath: TESSERACT_CACHE_DIR }))
       .then(async (worker) => {
         if (typeof worker.setParameters === 'function') {
           await worker
@@ -665,9 +669,18 @@ export async function runPdfExtraction(
 }
 
 export async function terminateOcrWorker() {
-  if (workerPromise) {
-    const worker = await workerPromise;
-    await worker.terminate();
-    workerPromise = null;
+  const pending = workerPromise;
+  workerPromise = null;
+  if (!pending) return;
+
+  try {
+    const worker = await pending;
+    if (worker && typeof worker.terminate === 'function') {
+      await worker.terminate();
+    }
+  } catch (err) {
+    logger.warn('Failed to terminate OCR worker cleanly', {
+      error: err?.message || String(err),
+    });
   }
 }

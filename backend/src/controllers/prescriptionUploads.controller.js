@@ -771,12 +771,21 @@ export const getUpload = asyncHandler(async (req, res) => {
   const medicineSafety = buildMedicineIntelligenceSummary(extraction, row.raw_ocr_text);
   const review = buildReviewSummaryFromAudit(auditRows);
   const workflow = deriveWorkflowState(row, review, confidenceSummary);
+  const ocrCompletedEntry = [...auditRows]
+    .reverse()
+    .find((entry) => entry.action === 'OCR_COMPLETED');
+  const ocrCompletedDetails = ocrCompletedEntry?.details || {};
 
   res.json({
     success: true,
     data: {
       ...serializeUpload(row),
       ...workflow,
+      pagesProcessed: ocrCompletedDetails.pagesProcessed ?? 1,
+      truncated: Boolean(ocrCompletedDetails.truncated),
+      ocrWarnings: Array.isArray(ocrCompletedDetails.warnings)
+        ? ocrCompletedDetails.warnings
+        : [],
       preprocessing: persistedIntel.preprocessing || null,
       extraction,
       medicineMatching,

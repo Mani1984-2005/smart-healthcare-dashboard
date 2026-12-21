@@ -1,16 +1,27 @@
 import path from 'path';
+import { fileURLToPath } from 'url';
 
 import { env, validateProductionConfig } from './config/env.js';
 import pool, { checkDbConnection } from './config/db.js';
 import { UPLOAD_ROOT_DIR } from './middleware/upload.js';
+import { terminateOcrWorker } from './services/ocr.service.js';
 import { logger } from './utils/logger.js';
 import app from './app.js';
+
+const THIS_FILE = fileURLToPath(import.meta.url);
+const isMainModule = Boolean(process.argv[1] && path.resolve(process.argv[1]) === THIS_FILE);
 
 // ---------------------------------------------------------------------
 // Boot & Graceful Shutdown
 // ---------------------------------------------------------------------
 let httpServer = null;
 let shuttingDown = false;
+let shutdownPromise = null;
+
+export function __resetLifecycleForTests() {
+  shuttingDown = false;
+  shutdownPromise = null;
+}
 
 async function start() {
   const prodValidation = validateProductionConfig();
@@ -39,43 +50,83 @@ async function start() {
   });
 }
 
-async function gracefulShutdown(signal) {
-  if (shuttingDown) return;
+export async function gracefulShutdown(
+  signal,
+  {
+    exitCode = 0,
+    exitFn = (code) => process.exit(code),
+    server = httpServer,
+    dbPool = pool,
+    terminateOcrFn = terminateOcrWorker,
+    timeoutMs = 10000,
+    ocrTerminateTimeoutMs = 3000,
+  } = {}
+) {
+  if (shuttingDown && shutdownPromise) {
+    return shutdownPromise;
+  }
   shuttingDown = true;
   logger.info(`Received ${signal}; starting graceful shutdown...`);
 
   const forceTimer = setTimeout(() => {
     logger.error('Graceful shutdown timed out; forcing exit');
-    process.exit(1);
-  }, 10000);
+    exitFn(1);
+  }, timeoutMs);
   forceTimer.unref?.();
 
-  try {
-    if (httpServer) {
-      await new Promise((resolve) => httpServer.close(resolve));
+  shutdownPromise = (async () => {
+    try {
+      if (server) {
+        await new Promise((resolve) => server.close(resolve));
+      }
+      await Promise.race([
+        Promise.resolve(terminateOcrFn()).catch((err) => {
+          logger.warn('OCR worker termination failed during shutdown', {
+            error: err?.message || String(err),
+          });
+        }),
+        new Promise((resolve) => {
+          const t = setTimeout(resolve, ocrTerminateTimeoutMs);
+          t.unref?.();
+        }),
+      ]);
+      await dbPool.end();
+      clearTimeout(forceTimer);
+      logger.info('Graceful shutdown completed cleanly.');
+      exitFn(exitCode);
+    } catch (err) {
+      clearTimeout(forceTimer);
+      logger.error('Error during graceful shutdown', { error: err.message });
+      exitFn(1);
     }
-    await pool.end();
-    logger.info('Graceful shutdown completed cleanly.');
-    process.exit(0);
-  } catch (err) {
-    logger.error('Error during graceful shutdown', { error: err.message });
-    process.exit(1);
-  }
+  })();
+
+  return shutdownPromise;
 }
 
-start().catch((err) => {
-  logger.error('Server startup failed', { error: err.message });
-  process.exit(1);
-});
+export function handleUncaughtException(err, deps = {}) {
+  logger.error('Uncaught exception — initiating shutdown', {
+    error: err?.message || String(err),
+    stack: err?.stack,
+  });
+  return gracefulShutdown('uncaughtException', { exitCode: 1, ...deps });
+}
 
-process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
-process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+if (isMainModule) {
+  start().catch((err) => {
+    logger.error('Server startup failed', { error: err.message });
+    process.exit(1);
+  });
 
-process.on('unhandledRejection', (reason) => {
-  logger.error('Unhandled promise rejection', { reason: String(reason) });
-});
-process.on('uncaughtException', (err) => {
-  logger.error('Uncaught exception', { error: err.message, stack: err.stack });
-});
+  process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+  process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+
+  process.on('unhandledRejection', (reason) => {
+    logger.error('Unhandled promise rejection', { reason: String(reason) });
+  });
+  process.on('uncaughtException', (err) => {
+    handleUncaughtException(err);
+  });
+}
 
 export default app;

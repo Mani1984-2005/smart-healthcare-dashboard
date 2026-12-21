@@ -124,7 +124,11 @@ export function decodeJwtPayloadUnsafe(token) {
   }
 }
 
-export async function buildAuthorizationUrl(config = null) {
+export function getTokenExpiresAt() {
+  return inMemoryTokenExpiresAt;
+}
+
+export async function buildAuthorizationUrl(config = null, options = {}) {
   const cfg = config || getOidcConfig();
   if (!isOidcConfigured(cfg)) {
     throw new Error('Keycloak OIDC is not configured (VITE_KEYCLOAK_URL / VITE_KEYCLOAK_REALM / VITE_KEYCLOAK_CLIENT_ID).');
@@ -137,21 +141,29 @@ export async function buildAuthorizationUrl(config = null) {
     redirectUri: cfg.redirectUri,
   });
 
+  const baseScopes = cfg.scope.split(/\s+/).filter(Boolean);
+  if (options.rememberMe && !baseScopes.includes('offline_access')) {
+    baseScopes.push('offline_access');
+  }
+
   const params = new URLSearchParams({
     client_id: cfg.clientId,
     redirect_uri: cfg.redirectUri,
     response_type: 'code',
-    scope: cfg.scope,
+    scope: baseScopes.join(' '),
     state: pkce.state,
     nonce: pkce.nonce,
     code_challenge: pkce.codeChallenge,
     code_challenge_method: 'S256',
   });
+  if (options.idpHint) {
+    params.set('kc_idp_hint', String(options.idpHint));
+  }
   return `${cfg.authority}/protocol/openid-connect/auth?${params.toString()}`;
 }
 
-export async function startOidcLogin(config = null) {
-  const url = await buildAuthorizationUrl(config);
+export async function startOidcLogin(config = null, options = {}) {
+  const url = await buildAuthorizationUrl(config, options);
   if (typeof window !== 'undefined') {
     window.location.assign(url);
   }

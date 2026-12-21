@@ -1,9 +1,10 @@
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useState, useCallback } from "react";
 import { getAccessToken } from "../api/client";
 import {
   buildLogoutUrl,
   clearOidcSession,
   getOidcConfig,
+  getTokenExpiresAt,
   handleOidcCallback,
   isLocalDemoEnabled,
   isOidcConfigured,
@@ -12,11 +13,28 @@ import {
 } from "../auth/oidcClient";
 
 const AuthContext = createContext();
+const REMEMBER_KEY = "medicare_remember_session";
+const DEFAULT_IDLE_MINUTES = 15;
+
+function readRememberPref() {
+  try {
+    return localStorage.getItem(REMEMBER_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+function getIdleTimeoutMs() {
+  const env = typeof import.meta !== "undefined" && import.meta.env ? import.meta.env : {};
+  const mins = Number(env.VITE_SESSION_IDLE_MINUTES || DEFAULT_IDLE_MINUTES);
+  return Number.isFinite(mins) && mins > 0 ? mins * 60 * 1000 : DEFAULT_IDLE_MINUTES * 60 * 1000;
+}
 
 export function AuthProvider({ children }) {
   const demoEnabled = isLocalDemoEnabled();
   const oidcConfigured = isOidcConfigured();
 
+  const [rememberMe, setRememberMeState] = useState(readRememberPref);
   const [user, setUser] = useState(() => {
     if (!demoEnabled) return null;
     try {
@@ -29,6 +47,16 @@ export function AuthProvider({ children }) {
   const [authMode, setAuthMode] = useState(() => (user ? "demo" : "unauthenticated"));
   const [authError, setAuthError] = useState("");
   const [loading, setLoading] = useState(true);
+
+  const setRememberMe = useCallback((nextVal) => {
+    const boolVal = Boolean(nextVal);
+    setRememberMeState(boolVal);
+    try {
+      localStorage.setItem(REMEMBER_KEY, String(boolVal));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -99,38 +127,7 @@ export function AuthProvider({ children }) {
     };
   }, [demoEnabled]);
 
-  const loginWithOidc = async () => {
-    setAuthError("");
-    if (!oidcConfigured) {
-      setAuthError(
-        "Keycloak OIDC is not configured. Set VITE_KEYCLOAK_URL, VITE_KEYCLOAK_REALM, and VITE_KEYCLOAK_CLIENT_ID."
-      );
-      return;
-    }
-    await startOidcLogin(getOidcConfig());
-  };
-
-  const loginAsGuest = (role = "Admin") => {
-    if (!demoEnabled) {
-      setAuthError("Local demo/guest login is disabled. Sign in with Keycloak OIDC.");
-      return null;
-    }
-    clearOidcSession();
-    const guestUser = {
-      uid: `demo-${role.toLowerCase()}-${Date.now().toString(36)}`,
-      name: `Demo ${role}`,
-      email: `${role.toLowerCase()}@medicarepro.local`,
-      role,
-      authMode: "demo",
-    };
-    setUser(guestUser);
-    setAuthMode("demo");
-    localStorage.setItem("medicare_auth_user", JSON.stringify(guestUser));
-    localStorage.setItem("role", role);
-    return guestUser;
-  };
-
-  const logout = async () => {
+  const logout = useCallback(async () => {
     const wasOidc = authMode === "oidc" && oidcConfigured;
     const logoutUrl = wasOidc ? buildLogoutUrl(getOidcConfig()) : null;
     clearOidcSession();
@@ -153,6 +150,92 @@ export function AuthProvider({ children }) {
     if (logoutUrl && typeof window !== "undefined") {
       window.location.assign(logoutUrl);
     }
+  }, [authMode, oidcConfigured]);
+
+  // Proactive silent refresh before short-lived access token expires (in-memory only)
+  useEffect(() => {
+    if (authMode !== "oidc" || !oidcConfigured || !rememberMe) return undefined;
+    const expiresAt = getTokenExpiresAt();
+    if (!expiresAt) return undefined;
+    const refreshInMs = Math.max(5_000, expiresAt - Date.now() - 30_000);
+    const timer = setTimeout(async () => {
+      const ok = await refreshOidcSession(getOidcConfig());
+      if (!ok) {
+        setAuthError("Session expired or revoked. Please sign in again.");
+        logout();
+      }
+    }, refreshInMs);
+    return () => clearTimeout(timer);
+  }, [authMode, oidcConfigured, rememberMe, user, logout]);
+
+  // Healthcare inactivity lock / session timeout
+  useEffect(() => {
+    if (!user || typeof window === "undefined") return undefined;
+    const timeoutMs = getIdleTimeoutMs();
+    let timer = setTimeout(() => {
+      setAuthError("Session locked due to inactivity. Please sign in again.");
+      logout();
+    }, timeoutMs);
+
+    const resetTimer = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        setAuthError("Session locked due to inactivity. Please sign in again.");
+        logout();
+      }, timeoutMs);
+    };
+
+    const events = ["pointerdown", "keydown", "scroll"];
+    events.forEach((ev) => window.addEventListener(ev, resetTimer, { passive: true }));
+    return () => {
+      clearTimeout(timer);
+      events.forEach((ev) => window.removeEventListener(ev, resetTimer));
+    };
+  }, [user, logout]);
+
+  const loginWithOidc = async (options = {}) => {
+    setAuthError("");
+    if (!oidcConfigured) {
+      setAuthError(
+        "Keycloak OIDC is not configured. Set VITE_KEYCLOAK_URL, VITE_KEYCLOAK_REALM, and VITE_KEYCLOAK_CLIENT_ID."
+      );
+      return;
+    }
+    await startOidcLogin(getOidcConfig(), {
+      rememberMe: options.rememberMe ?? rememberMe,
+      ...(options.idpHint ? { idpHint: options.idpHint } : {}),
+    });
+  };
+
+  const loginWithGoogle = async () => {
+    setAuthError("");
+    if (!oidcConfigured) {
+      setAuthError(
+        "Google Sign-In requires Keycloak OIDC with a configured Google Identity Provider (VITE_KEYCLOAK_URL / VITE_KEYCLOAK_REALM / VITE_KEYCLOAK_CLIENT_ID)."
+      );
+      return;
+    }
+    await startOidcLogin(getOidcConfig(), { idpHint: "google", rememberMe });
+  };
+
+  const loginAsGuest = (role = "Admin") => {
+    if (!demoEnabled) {
+      setAuthError("Local demo/guest login is disabled. Sign in with Keycloak OIDC.");
+      return null;
+    }
+    clearOidcSession();
+    const guestUser = {
+      uid: `demo-${role.toLowerCase()}-${Date.now().toString(36)}`,
+      name: `Demo ${role}`,
+      email: `${role.toLowerCase()}@medicarepro.local`,
+      role,
+      authMode: "demo",
+    };
+    setUser(guestUser);
+    setAuthMode("demo");
+    localStorage.setItem("medicare_auth_user", JSON.stringify(guestUser));
+    localStorage.setItem("role", role);
+    return guestUser;
   };
 
   const isBackendAuthenticated = authMode === "oidc" && Boolean(getAccessToken());
@@ -165,7 +248,10 @@ export function AuthProvider({ children }) {
         logout,
         loginAsGuest,
         loginWithOidc,
+        loginWithGoogle,
         refreshOidcSession,
+        rememberMe,
+        setRememberMe,
         authMode,
         authError,
         isBackendAuthenticated,

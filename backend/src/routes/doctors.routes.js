@@ -8,7 +8,7 @@ import { listDoctors, listSpecialties } from '../controllers/appointments.contro
 const router = Router();
 
 router.use(authenticate);
-router.use(requireRole(ROLES.ADMIN, ROLES.DOCTOR, ROLES.NURSE, ROLES.RECEPTIONIST, ROLES.PATIENT, ROLES.SYSTEM));
+router.use(requireRole(ROLES.HOSPITAL_ADMIN, ROLES.ADMIN, ROLES.DOCTOR, ROLES.NURSE, ROLES.RECEPTIONIST, ROLES.PATIENT, ROLES.SYSTEM));
 router.use(requireHospitalContextForStaff);
 
 router.get('/', listDoctors);

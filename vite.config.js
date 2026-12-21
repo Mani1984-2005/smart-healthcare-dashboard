@@ -10,6 +10,13 @@ export default defineConfig({
       includeAssets: ["favicon.svg", "icons.svg"],
       workbox: {
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+        navigateFallbackDenylist: [/^\/api\//],
+        runtimeCaching: [
+          {
+            urlPattern: ({ url }) => url.pathname.startsWith("/api/"),
+            handler: "NetworkOnly",
+          },
+        ],
       },
       manifest: {
         name: "MediCare Pro",

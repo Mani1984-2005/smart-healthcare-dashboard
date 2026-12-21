@@ -16,6 +16,11 @@ export { default as StatCard } from "./StatCard";
 export { default as Toast, ToastStack } from "./Toast";
 export { default as PageHeader } from "./PageHeader";
 export { default as PageContainer } from "./PageContainer";
+export { default as ConfirmDialog } from "./ConfirmDialog";
+export { default as Pagination } from "./Pagination";
+export { default as Breadcrumbs } from "./Breadcrumbs";
+export { default as Tabs } from "./Tabs";
+export { default as Drawer } from "./Drawer";
 
 // Legacy aliases — existing pages import these, keeping them working
 export { default as StatusBadge } from "./StatusBadge";

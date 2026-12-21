@@ -5,6 +5,7 @@ import {
   fetchInvoices,
   fetchBillingSummary,
   createInvoice,
+  updateInvoiceStatus,
 } from "../api/billingApi";
 
 export const useInvoices = (filters) => {
@@ -29,8 +30,20 @@ export const useCreateInvoice = () => {
   return useMutation({
     mutationFn: createInvoice,
     onSuccess: () => {
-      qc.invalidateQueries(["invoices"]);
-      qc.invalidateQueries(["billing-summary"]);
+      qc.invalidateQueries({ queryKey: ["invoices"] });
+      qc.invalidateQueries({ queryKey: ["billing-summary"] });
+    },
+  });
+};
+
+export const useUpdateInvoiceStatus = () => {
+  const qc = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ invoiceId, data }) => updateInvoiceStatus(invoiceId, data),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["invoices"] });
+      qc.invalidateQueries({ queryKey: ["billing-summary"] });
     },
   });
 };

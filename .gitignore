@@ -52,3 +52,6 @@ secrets/
 **/*.bin
 voice-intelligence/mvi/models/
 voice-intelligence/data/
+
+# Tesseract runtime language-data cache
+*.traineddata

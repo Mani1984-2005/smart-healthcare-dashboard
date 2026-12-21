@@ -1,4 +1,5 @@
-import { useState, useEffect, lazy, Suspense } from "react";
+import { useState, useEffect, useRef, lazy, Suspense } from "react";
+import { getCacheSessionKey, clearTenantQueryCache } from "./utils/cacheIsolation";
 import {
   BrowserRouter,
   Routes,
@@ -8,18 +9,16 @@ import {
   useLocation,
 } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import {
-  ArrowUpRight,
-  Building2,
-  ClipboardCheck,
-  ShieldCheck,
-  Stethoscope,
-  UserRound,
-} from "lucide-react";
 import Navbar from "./components/Navbar";
+import SidebarShell from "./components/layout/SidebarShell";
+import { Breadcrumbs } from "./components/ui";
 import Toast from "./components/Toast";
 import ErrorBoundary from "./components/common/ErrorBoundary";
 const VikrantVoiceWidget = lazy(() => import("./components/voice/VikrantVoiceWidget"));
+const LandingPage = lazy(() => import("./pages/LandingPage"));
+const AuthLoginPage = lazy(() => import("./pages/AuthLoginPage"));
+const ProfilePage = lazy(() => import("./pages/ProfilePage"));
+const SettingsPage = lazy(() => import("./pages/SettingsPage"));
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false } },
@@ -42,151 +41,15 @@ const GeoIntelligencePage = lazy(() => import("./pages/GeoIntelligencePage"));
 import { useToast } from "./hooks/usetoast.jsx";
 import { useAuth } from "./context/AuthContext";
 
-const LOGIN_ROLES = [
-  {
-    name: "Admin",
-    subtitle: "Full hospital command, clinical AI, OCR & operations",
-    Icon: ShieldCheck,
-  },
-  {
-    name: "Doctor",
-    subtitle: "Patients, Prescription OCR, Clinical AI & Laboratory",
-    Icon: Stethoscope,
-  },
-  {
-    name: "Receptionist",
-    subtitle: "Appointments, patients, doctors & billing desk",
-    Icon: ClipboardCheck,
-  },
-  {
-    name: "Hospital",
-    subtitle: "Enterprise clinical pavilion & departmental suite",
-    Icon: Building2,
-  },
-  {
-    name: "Patient",
-    subtitle: "Appointments, specialists & patient relations portal",
-    Icon: UserRound,
-  },
-];
-
-function LoginScreen({
-  darkMode,
-  onLogin,
-  onOidcLogin,
-  oidcConfigured,
-  demoEnabled,
-  authError,
-}) {
-  return (
-    <div className={darkMode ? "dark" : ""}>
-      <div className="aura-canvas min-h-screen flex items-center justify-center p-4 sm:p-6 lg:p-8 overflow-hidden">
-        <div className="aura-halo aura-halo-1" />
-        <div className="aura-halo aura-halo-2" />
-        <div className="aura-halo aura-halo-3" />
-
-        <div className="aura-studio-shell w-full max-w-xl p-6 sm:p-10 animate-slide-up">
-          <div className="flex items-center justify-center gap-3 mb-6">
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#5daeff] to-[#2589ff] flex items-center justify-center shadow-lg shadow-primary-500/30">
-              <svg
-                className="w-6 h-6 text-white"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M3 12h4l2.5-6 4 12 2.5-6H21" />
-              </svg>
-            </div>
-            <div className="text-left">
-              <h1 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-white leading-tight">
-                MediCare <span className="font-light text-primary-600 dark:text-primary-400">Pro</span>
-              </h1>
-              <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-500 dark:text-slate-400">
-                Precision Healthcare Studio
-              </p>
-            </div>
-          </div>
-
-          <div className="text-center mb-6">
-            <h2 className="text-2xl sm:text-3xl font-light tracking-tight text-slate-900 dark:text-white">
-              Select your clinical workspace
-            </h2>
-            <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
-              Choose a role to sign in with Google or enter a role-scoped preview session.
-            </p>
-          </div>
-
-          <div className="space-y-2.5">
-            <button
-              type="button"
-              onClick={onOidcLogin}
-              className="w-full px-4 py-3.5 rounded-2xl bg-teal-600 hover:bg-teal-700 text-white font-semibold text-sm flex items-center justify-between shadow-md transition"
-            >
-              <span>Sign in with Keycloak (OIDC PKCE)</span>
-              <ArrowUpRight size={16} />
-            </button>
-
-            {!oidcConfigured && (
-              <p className="text-[11px] text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl px-3 py-2">
-                Keycloak OIDC is not configured yet (set VITE_KEYCLOAK_URL, VITE_KEYCLOAK_REALM, VITE_KEYCLOAK_CLIENT_ID).
-              </p>
-            )}
-
-            {authError && (
-              <p role="alert" className="text-[11px] text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 rounded-xl px-3 py-2">
-                {authError}
-              </p>
-            )}
-
-            {demoEnabled && (
-              <>
-                <div className="pt-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400 text-center">
-                  Local UI Demo Preview (No Backend Token)
-                </div>
-                {LOGIN_ROLES.map(({ name, subtitle, Icon }) => (
-                  <button
-                    key={name}
-                    type="button"
-                    onClick={() => onLogin(name)}
-                    className="selector-pill w-full px-4 py-3.5 rounded-2xl flex items-center justify-between gap-3 text-left group"
-                  >
-                    <div className="flex items-center gap-3.5 min-w-0">
-                      <div className="w-10 h-10 rounded-xl bg-primary-50 dark:bg-primary-500/15 text-primary-600 dark:text-primary-300 flex items-center justify-center shrink-0 group-hover:bg-primary-500 group-hover:text-white transition-colors">
-                        <Icon size={18} />
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-sm font-semibold text-slate-900 dark:text-white">
-                          Demo: {name}
-                        </p>
-                        <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                          {subtitle}
-                        </p>
-                      </div>
-                    </div>
-                    <span className="w-8 h-8 rounded-full bg-white/80 dark:bg-slate-800 flex items-center justify-center text-slate-500 group-hover:bg-primary-500 group-hover:text-white transition-all shrink-0">
-                      <ArrowUpRight size={15} />
-                    </span>
-                  </button>
-                ))}
-              </>
-            )}
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 function AppLayout() {
   const {
     user,
     logout,
     loginAsGuest,
     loginWithOidc,
+    loginWithGoogle,
+    rememberMe,
+    setRememberMe,
     oidcConfigured,
     demoEnabled,
     authError,
@@ -243,7 +106,17 @@ function AppLayout() {
     }
   };
 
+  const cacheSessionKey = getCacheSessionKey(user);
+  const prevCacheSessionKeyRef = useRef(cacheSessionKey);
+  useEffect(() => {
+    if (prevCacheSessionKeyRef.current !== cacheSessionKey) {
+      prevCacheSessionKeyRef.current = cacheSessionKey;
+      clearTenantQueryCache(queryClient);
+    }
+  }, [cacheSessionKey]);
+
   const handleLogout = async () => {
+    await clearTenantQueryCache(queryClient);
     await logout();
     addToast("Logged out", "You have been signed out.", "info");
   };
@@ -338,14 +211,46 @@ function AppLayout() {
 
   if (!user) {
     return (
-      <LoginScreen
-        darkMode={darkMode}
-        onLogin={handleLogin}
-        onOidcLogin={loginWithOidc}
-        oidcConfigured={oidcConfigured}
-        demoEnabled={demoEnabled}
-        authError={authError}
-      />
+      <Suspense
+        fallback={
+          <div className={darkMode ? "dark" : ""}>
+            <div className="aura-canvas min-h-screen flex items-center justify-center p-6">
+              <div className="w-7 h-7 rounded-full border-2 border-white border-t-transparent animate-spin" />
+            </div>
+          </div>
+        }
+      >
+        <Routes>
+          <Route
+            path="/login"
+            element={
+              <AuthLoginPage
+                darkMode={darkMode}
+                setDarkMode={setDarkMode}
+                onLogin={handleLogin}
+                onOidcLogin={loginWithOidc}
+                onGoogleLogin={loginWithGoogle}
+                rememberMe={rememberMe}
+                onToggleRememberMe={setRememberMe}
+                oidcConfigured={oidcConfigured}
+                demoEnabled={demoEnabled}
+                authError={authError}
+                onBackToLanding={() => navigate("/")}
+              />
+            }
+          />
+          <Route
+            path="*"
+            element={
+              <LandingPage
+                darkMode={darkMode}
+                setDarkMode={setDarkMode}
+                onNavigateLogin={() => navigate("/login")}
+              />
+            }
+          />
+        </Routes>
+      </Suspense>
     );
   }
 
@@ -381,7 +286,17 @@ function AppLayout() {
             <VikrantVoiceWidget darkMode={darkMode} currentUser={user} />
           </Suspense>
 
-          <main id="main-content" tabIndex={-1} className="flex-1 flex flex-col outline-none">
+          <div className="flex-1 flex min-w-0">
+            <SidebarShell page={page} onNavigate={handleNavigatePage} userRole={userRole} />
+            <main id="main-content" tabIndex={-1} className="flex-1 flex flex-col min-w-0 outline-none">
+              <div className="px-4 sm:px-6 lg:px-8 pt-3">
+                <Breadcrumbs
+                  items={[
+                    { label: "MediCare Pro", onClick: () => handleNavigatePage("Home") },
+                    { label: page },
+                  ]}
+                />
+              </div>
             <ErrorBoundary>
               <Suspense
                 fallback={
@@ -416,6 +331,8 @@ function AppLayout() {
 
                   <Route path="/billing" element={<BillingPage darkMode={darkMode} />} />
                   <Route path="/staff" element={<StaffPage darkMode={darkMode} />} />
+                  <Route path="/profile" element={<ProfilePage setPage={handleNavigatePage} onLogout={handleLogout} />} />
+                  <Route path="/settings" element={<SettingsPage darkMode={darkMode} setDarkMode={setDarkMode} onLogout={handleLogout} />} />
 
                   {/* PaddleOCR prescription document intake (isolated upload workflow) */}
                   <Route path="/prescription-ocr" element={<PrescriptionOcrPage {...pageProps} />} />
@@ -451,7 +368,8 @@ function AppLayout() {
                 </Routes>
               </Suspense>
             </ErrorBoundary>
-          </main>
+            </main>
+          </div>
         </div>
       </div>
     </div>

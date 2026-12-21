@@ -6,7 +6,7 @@ import * as appointmentsRepo from '../repositories/appointments.repository.js';
 export const DEFAULT_TENANT_ID = '00000000-0000-0000-0000-000000000000';
 const DEFAULT_AVAILABLE_DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday'];
 const DEFAULT_SLOT_TIMES = ['09:00 AM', '10:00 AM', '11:00 AM', '02:00 PM', '03:00 PM', '04:00 PM'];
-const STAFF_ROLES = new Set(['admin', 'doctor', 'nurse', 'receptionist', 'system']);
+const STAFF_ROLES = new Set(['hospital_admin', 'admin', 'doctor', 'nurse', 'receptionist', 'system']);
 
 const PRISMA_TABLE_CACHE_TTL_MS = 60_000;
 const prismaTableCache = new WeakMap();
