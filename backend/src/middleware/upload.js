@@ -7,10 +7,18 @@ import { env, resolveRepoPath } from '../config/env.js';
 import { AppError } from '../utils/AppError.js';
 
 const UPLOAD_ROOT = resolveRepoPath(env.uploadDir, 'uploads');
+const PRIVATE_UPLOAD_ROOT = resolveRepoPath(
+  process.env.PRIVATE_STORAGE_DIR,
+  'private-prescription-uploads'
+);
 
-// Ensure the upload directory exists at boot.
+// Ensure both storage roots exist at boot (new uploads write to PRIVATE_UPLOAD_ROOT;
+// UPLOAD_ROOT is retained for reading historical pre-migration prescription files).
 if (!fs.existsSync(UPLOAD_ROOT)) {
   fs.mkdirSync(UPLOAD_ROOT, { recursive: true });
+}
+if (!fs.existsSync(PRIVATE_UPLOAD_ROOT)) {
+  fs.mkdirSync(PRIVATE_UPLOAD_ROOT, { recursive: true });
 }
 
 const ALLOWED_MIME_TYPES = new Set([
@@ -34,7 +42,7 @@ const ALLOWED_EXTENSIONS = new Set([
 
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
-    cb(null, UPLOAD_ROOT);
+    cb(null, PRIVATE_UPLOAD_ROOT);
   },
   filename: (req, file, cb) => {
     const rawExt = path.extname(String(file.originalname || '')).toLowerCase();

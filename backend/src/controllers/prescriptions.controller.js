@@ -23,7 +23,7 @@ import {
   recordAudit,
   auditContextFromRequest,
 } from '../services/audit.service.js';
-import { sniffFileContent } from '../services/privateStorage.service.js';
+import { sniffFileContent, sniffHeicContent, resolvePrivatePath, privateFileExists } from '../services/privateStorage.service.js';
 import { assertTenantOwnership, resolveTenantListContext } from '../services/tenantGuard.service.js';
 import {
   MAX_EXPORT_RECORDS,
@@ -90,12 +90,22 @@ export const uploadPrescription = asyncHandler(async (req, res) => {
   const auditCtx = auditContextFromRequest(req);
 
   // Verify actual file magic bytes rather than trusting browser-supplied MIME types
-  const detectedMime = await sniffFileContent(file.path);
-  const isHeic = file.mimetype === 'image/heic' || file.mimetype === 'image/heif';
-  if (!detectedMime && !isHeic) {
+  const declared = String(file.mimetype || '').toLowerCase().trim()
+    .replace(/^image\/(jpg|pjpeg)$/, 'image/jpeg');
+  const detectedMime = (await sniffFileContent(file.path)) || (await sniffHeicContent(file.path));
+  const heicFamily = new Set(['image/heic', 'image/heif']);
+  const mimeMatches =
+    Boolean(detectedMime) &&
+    (!declared ||
+      detectedMime === declared ||
+      (heicFamily.has(detectedMime) && heicFamily.has(declared)));
+
+  if (!detectedMime || !mimeMatches) {
     await safeDelete(file.path);
     throw AppError.unsupportedMedia(
-      'Uploaded file signature does not match a supported image or PDF document.'
+      !detectedMime
+        ? 'Uploaded file signature does not match a supported image or PDF document.'
+        : 'Uploaded file content does not match its declared MIME type.'
     );
   }
 
@@ -462,19 +472,28 @@ export const getPrescriptionDocument = asyncHandler(async (req, res) => {
     throw AppError.badRequest('Invalid stored document reference');
   }
 
+  const privateCandidate = resolvePrivatePath(baseName);
   const resolvedRoot = path.resolve(UPLOAD_ROOT_DIR);
-  const absolutePath = path.resolve(resolvedRoot, baseName);
-  if (!absolutePath.startsWith(resolvedRoot + path.sep)) {
+  const legacyCandidate = path.resolve(resolvedRoot, baseName);
+  if (!legacyCandidate.startsWith(resolvedRoot + path.sep)) {
     throw AppError.badRequest('Invalid stored document path');
   }
 
-  try {
-    const stat = await fsPromises.stat(absolutePath);
-    if (!stat.isFile()) {
-      throw AppError.notFound('Stored prescription file is unavailable');
+  let absolutePath = null;
+  if (await privateFileExists(privateCandidate)) {
+    absolutePath = privateCandidate;
+  } else {
+    try {
+      const stat = await fsPromises.stat(legacyCandidate);
+      if (stat.isFile()) {
+        absolutePath = legacyCandidate;
+      }
+    } catch {
+      absolutePath = null;
     }
-  } catch (err) {
-    if (err instanceof AppError) throw err;
+  }
+
+  if (!absolutePath) {
     throw AppError.notFound('Stored prescription file is unavailable');
   }
 

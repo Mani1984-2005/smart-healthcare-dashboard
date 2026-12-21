@@ -46,8 +46,12 @@ if [ -n "${BACKUP_PASSPHRASE:-}" ]; then
   fi
   SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
   ENC_FILE="${BASE_FILE}.enc"
-  node "${SCRIPT_DIR}/backup-crypto.mjs" encrypt \
-    --in "${BASE_FILE}" --out "${ENC_FILE}" --db "${PGDATABASE:-medicare_pro}"
+  if ! node "${SCRIPT_DIR}/backup-crypto.mjs" encrypt \
+    --in "${BASE_FILE}" --out "${ENC_FILE}" --db "${PGDATABASE:-medicare_pro}"; then
+    echo "[backup] ERROR: Backup encryption failed; removing unencrypted and partial files." >&2
+    rm -f "${BASE_FILE}" "${ENC_FILE}"
+    exit 1
+  fi
   rm -f "${BASE_FILE}"
   TARGET_FILE="${ENC_FILE}"
 else

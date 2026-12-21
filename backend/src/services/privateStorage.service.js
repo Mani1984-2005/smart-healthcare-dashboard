@@ -175,6 +175,40 @@ export async function sniffFileContent(filePath) {
   }
 }
 
+const HEIC_BRANDS = new Set(['heic', 'heix', 'hevc', 'hevx']);
+const HEIF_BRANDS = new Set(['mif1', 'msf1', 'heif']);
+
+/**
+ * Validates ISOBMFF `ftyp` box and HEIC/HEIF brand signatures.
+ * Returns 'image/heic', 'image/heif', or null.
+ */
+export async function sniffHeicContent(filePath) {
+  const handle = await fsPromises.open(filePath, 'r');
+  try {
+    const { size } = await handle.stat();
+    if (size < 12) return null;
+    const header = Buffer.alloc(Math.min(size, 64));
+    await handle.read(header, 0, header.length, 0);
+
+    if (header.subarray(4, 8).toString('latin1') !== 'ftyp') {
+      return null;
+    }
+
+    const majorBrand = header.subarray(8, 12).toString('latin1').toLowerCase();
+    if (HEIC_BRANDS.has(majorBrand)) return 'image/heic';
+    if (HEIF_BRANDS.has(majorBrand)) return 'image/heif';
+
+    for (let offset = 16; offset + 4 <= header.length; offset += 4) {
+      const compat = header.subarray(offset, offset + 4).toString('latin1').toLowerCase();
+      if (HEIC_BRANDS.has(compat)) return 'image/heic';
+      if (HEIF_BRANDS.has(compat)) return 'image/heif';
+    }
+    return null;
+  } finally {
+    await handle.close();
+  }
+}
+
 /**
  * Cheap structural sanity check for PDFs: header (checked by sniffing)
  * plus a `%%EOF` trailer near the end of the file. Deep validation happens

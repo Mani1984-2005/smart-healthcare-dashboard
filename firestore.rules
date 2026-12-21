@@ -43,11 +43,9 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // PostgreSQL is the authoritative clinical database; deny all direct client access to patients.
     match /patients/{patientId} {
-      allow read: if isSignedIn();
-      allow create: if isSignedIn() && isValidId(patientId) && isValidPatient(incoming());
-      allow update: if isSignedIn() && isValidId(patientId) && isValidPatient(incoming());
-      allow delete: if isSignedIn();
+      allow read, write: if false;
     }
   }
 }
