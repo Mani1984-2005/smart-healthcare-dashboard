@@ -77,6 +77,9 @@ describe('Phase 3.2.6 Production Hardening Regression Suite', () => {
 
     const disabledToken = mintDevToken({ subject: 'sub-disabled-1', roles: [ROLES.DOCTOR], hospitalId: hA });
     const hospAAdminToken = mintDevToken({ subject: 'sub-admin-a', roles: [ROLES.HOSPITAL_ADMIN], hospitalId: hA });
+    const platformAdminToken = mintDevToken({ subject: 'sub-platform-admin', roles: [ROLES.PLATFORM_ADMIN] });
+    const legacyAdminToken = mintDevToken({ subject: 'sub-legacy-admin', roles: [ROLES.ADMIN], hospitalId: hA });
+    const doctorToken = mintDevToken({ subject: 'sub-doctor-unauth', roles: [ROLES.DOCTOR], hospitalId: hA });
 
     await withServer(
       (app) => app.use('/api/rbac', rbacRoutes),
@@ -102,13 +105,26 @@ describe('Phase 3.2.6 Production Hardening Regression Suite', () => {
         });
         assert.equal(crossAssign.status, 403);
 
-        // 3. Hospital A admin cannot escalate a Hospital A user to platform_admin or system
+        // 3. Hospital A admin cannot escalate a Hospital A user to platform_admin, admin, or system
         const escPlatform = await fetch(`${baseUrl}/api/rbac/users/${hospAUserId}/roles`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${hospAAdminToken}` },
           body: JSON.stringify({ roleName: ROLES.PLATFORM_ADMIN }),
         });
         assert.equal(escPlatform.status, 403);
+
+        const escAdmin = await fetch(`${baseUrl}/api/rbac/users/${hospAUserId}/roles`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${hospAAdminToken}` },
+          body: JSON.stringify({ roleName: ROLES.ADMIN }),
+        });
+        assert.equal(escAdmin.status, 403);
+
+        const revokeAdminDenied = await fetch(`${baseUrl}/api/rbac/users/${hospAUserId}/roles/${ROLES.ADMIN}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${hospAAdminToken}` },
+        });
+        assert.equal(revokeAdminDenied.status, 403);
 
         const escSystem = await fetch(`${baseUrl}/api/rbac/users/${hospAUserId}/roles`, {
           method: 'POST',
@@ -117,13 +133,57 @@ describe('Phase 3.2.6 Production Hardening Regression Suite', () => {
         });
         assert.equal(escSystem.status, 403);
 
-        // 4. Legitimate same-hospital role assignment succeeds
+        // 4. Legitimate same-hospital role assignment & revocation succeed
         const validAssign = await fetch(`${baseUrl}/api/rbac/users/${hospAUserId}/roles`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${hospAAdminToken}` },
           body: JSON.stringify({ roleName: ROLES.DOCTOR }),
         });
         assert.equal(validAssign.status, 201);
+
+        const validRevoke = await fetch(`${baseUrl}/api/rbac/users/${hospAUserId}/roles/${ROLES.DOCTOR}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${hospAAdminToken}` },
+        });
+        assert.equal(validRevoke.status, 200);
+
+        // 5. Platform admin can assign and revoke ADMIN
+        const platformAssignAdmin = await fetch(`${baseUrl}/api/rbac/users/${hospAUserId}/roles`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${platformAdminToken}` },
+          body: JSON.stringify({ roleName: ROLES.ADMIN }),
+        });
+        assert.equal(platformAssignAdmin.status, 201);
+
+        const platformRevokeAdmin = await fetch(`${baseUrl}/api/rbac/users/${hospAUserId}/roles/${ROLES.ADMIN}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${platformAdminToken}` },
+        });
+        assert.equal(platformRevokeAdmin.status, 200);
+
+        // 6. Legacy ADMIN caller does not receive platform_admin privileges and cannot escalate
+        for (const escalatedRole of [ROLES.PLATFORM_ADMIN, ROLES.ADMIN, ROLES.SYSTEM]) {
+          const adminEsc = await fetch(`${baseUrl}/api/rbac/users/${hospAUserId}/roles`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${legacyAdminToken}` },
+            body: JSON.stringify({ roleName: escalatedRole }),
+          });
+          assert.equal(adminEsc.status, 403);
+        }
+
+        // 7. Unauthorized users cannot assign or revoke roles
+        const unauthAssign = await fetch(`${baseUrl}/api/rbac/users/${hospAUserId}/roles`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${doctorToken}` },
+          body: JSON.stringify({ roleName: ROLES.NURSE }),
+        });
+        assert.equal(unauthAssign.status, 403);
+
+        const unauthRevoke = await fetch(`${baseUrl}/api/rbac/users/${hospAUserId}/roles/${ROLES.DOCTOR}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${doctorToken}` },
+        });
+        assert.equal(unauthRevoke.status, 403);
       }
     );
   });

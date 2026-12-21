@@ -63,7 +63,7 @@ export const listRoles = asyncHandler(async (req, res) => {
   res.json({ success: true, data: roles });
 });
 
-const PRIVILEGED_PLATFORM_ROLES = new Set([ROLES.PLATFORM_ADMIN, ROLES.SYSTEM]);
+const PRIVILEGED_PLATFORM_ROLES = new Set([ROLES.PLATFORM_ADMIN, ROLES.ADMIN, ROLES.SYSTEM]);
 
 export const listUserRoles = asyncHandler(async (req, res) => {
   const targetUser = await rbacService.getUserById(req.params.userId);
