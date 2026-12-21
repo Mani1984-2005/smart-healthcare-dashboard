@@ -1,0 +1,10 @@
+# MediCare Pro — PaddleOCR Staging Service Dependencies (Python 3.11, CPU)
+# Matches paddleocr-service/app.py imports and API framework versions.
+
+fastapi==0.165.2
+uvicorn==0.55.0
+python-multipart==0.0.20
+numpy==1.26.4
+pillow==11.1.0
+paddlepaddle==2.6.2
+paddleocr==2.9.1

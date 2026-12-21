@@ -5,9 +5,15 @@
 
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFile } from 'child_process';
+import fs from 'fs/promises';
 import http from 'http';
+import os from 'os';
 import path from 'path';
+import { promisify } from 'util';
 import { fileURLToPath } from 'url';
+
+const execFileAsync = promisify(execFile);
 
 const FIXTURES = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -152,19 +158,34 @@ describe('PDF extraction (pdf-parse)', () => {
     assert.ok(result.durationMs >= 0);
   });
 
-  test('non-PDF input rejects instead of returning fake text', async () => {
-    await assert.rejects(() => ocr.runPdfExtraction(PNG_FIXTURE));
+  test('non-PDF input rejects with clear corrupted-PDF error instead of returning fake text', async () => {
+    await assert.rejects(
+      () => ocr.runPdfExtraction(PNG_FIXTURE),
+      /Corrupted or unreadable PDF document/
+    );
   });
 
-  test('resolveGhostscriptExecutable discovers Ghostscript on PATH and rejects invalid GHOSTSCRIPT_PATH', async () => {
+  test('resolveGhostscriptExecutable discovers Ghostscript on PATH, rejects invalid GHOSTSCRIPT_PATH, and fails clearly when missing (mocked)', async () => {
     const prevGs = process.env.GHOSTSCRIPT_PATH;
     delete process.env.GHOSTSCRIPT_PATH;
     try {
+      ocr.__setExecFileRunnerForTests(async (cmd) => {
+        if (cmd === 'gswin64c.exe' || cmd === 'gs') {
+          return { stdout: '10.04.0', stderr: '' };
+        }
+        throw new Error('ENOENT');
+      });
+
       const exe = await ocr.resolveGhostscriptExecutable();
-      assert.ok(typeof exe === 'string' && exe.length > 0);
-      if (process.platform === 'win32') {
-        assert.match(exe, /^gswin(64|32)c(\.exe)?$/i);
-      }
+      assert.ok(exe === 'gswin64c.exe' || exe === 'gs');
+
+      ocr.__setExecFileRunnerForTests(async () => {
+        throw new Error('ENOENT');
+      });
+      await assert.rejects(
+        () => ocr.resolveGhostscriptExecutable(),
+        /Ghostscript executable not found on PATH/
+      );
 
       process.env.GHOSTSCRIPT_PATH = 'nonexistent-ghostscript-binary-12345';
       await assert.rejects(
@@ -172,8 +193,114 @@ describe('PDF extraction (pdf-parse)', () => {
         /Configured Ghostscript executable .* failed to execute/
       );
     } finally {
+      ocr.__setExecFileRunnerForTests(null);
       if (prevGs === undefined) delete process.env.GHOSTSCRIPT_PATH;
       else process.env.GHOSTSCRIPT_PATH = prevGs;
+    }
+  });
+
+  test('scanned PDF fallback renders pages, invokes cleanup, and flags truncation when capped', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'medicare-ocr-test-'));
+    const emptyPdfPath = path.join(tmpDir, 'blank.pdf');
+    let cleanedUp = false;
+
+    // Minimal valid single-page PDF with zero text (triggers scanned PDF path)
+    const minimalBlankPdf = [
+      '%PDF-1.4',
+      '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
+      '2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj',
+      '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >> endobj',
+      'xref',
+      '0 4',
+      '0000000000 65535 f ',
+      '0000000009 00000 n ',
+      '0000000058 00000 n ',
+      '0000000115 00000 n ',
+      'trailer << /Size 4 /Root 1 0 R >>',
+      'startxref',
+      '190',
+      '%%EOF',
+    ].join('\n');
+    await fs.writeFile(emptyPdfPath, minimalBlankPdf);
+
+    mode = 'success';
+    ocr.__setPdfPageRendererForTests(async () => ({
+      pageImagePaths: [PNG_FIXTURE],
+      cleanup: async () => {
+        cleanedUp = true;
+      },
+    }));
+
+    try {
+      const result = await ocr.runPdfExtraction(emptyPdfPath, { maxPages: 1 });
+      assert.equal(result.isScannedPdf, true);
+      assert.equal(result.pagesProcessed, 1);
+      assert.equal(result.truncated, false);
+      assert.deepEqual(result.warnings, []);
+      assert.equal(cleanedUp, true);
+      assert.match(result.text, /PARACETAMOL 500MG/);
+
+      // 2-page blank PDF capped at maxPages=1 must report truncation warning
+      const twoPagePdfPath = path.join(tmpDir, 'two-page-blank.pdf');
+      const twoPageBlankPdf = [
+        '%PDF-1.4',
+        '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
+        '2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >> endobj',
+        '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >> endobj',
+        '4 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >> endobj',
+        'xref',
+        '0 5',
+        '0000000000 65535 f ',
+        '0000000009 00000 n ',
+        '0000000058 00000 n ',
+        '0000000121 00000 n ',
+        '0000000188 00000 n ',
+        'trailer << /Size 5 /Root 1 0 R >>',
+        'startxref',
+        '255',
+        '%%EOF',
+      ].join('\n');
+      await fs.writeFile(twoPagePdfPath, twoPageBlankPdf);
+      const truncatedRes = await ocr.runPdfExtraction(twoPagePdfPath, { maxPages: 1 });
+      assert.equal(truncatedRes.pageCount, 2);
+      assert.equal(truncatedRes.pagesProcessed, 1);
+      assert.equal(truncatedRes.truncated, true);
+      assert.equal(truncatedRes.warnings.length, 1);
+      assert.match(truncatedRes.warnings[0], /only the first 1 pages were processed/i);
+    } finally {
+      ocr.__setPdfPageRendererForTests(null);
+      await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+
+  test('integration: real Ghostscript executable discovery on host PATH', async (t) => {
+    const prevGs = process.env.GHOSTSCRIPT_PATH;
+    delete process.env.GHOSTSCRIPT_PATH;
+    const candidates =
+      process.platform === 'win32'
+        ? ['gswin64c.exe', 'gswin32c.exe', 'gs']
+        : ['gs'];
+    let installed = false;
+    for (const c of candidates) {
+      try {
+        await execFileAsync(c, ['--version'], { timeout: 3000 });
+        installed = true;
+        break;
+      } catch {
+        // continue
+      }
+    }
+    if (!installed) {
+      if (prevGs !== undefined) process.env.GHOSTSCRIPT_PATH = prevGs;
+      t.skip('Ghostscript binary is not installed on host PATH');
+      return;
+    }
+
+    try {
+      const exe = await ocr.resolveGhostscriptExecutable();
+      assert.ok(typeof exe === 'string' && exe.length > 0);
+    } finally {
+      if (prevGs !== undefined) process.env.GHOSTSCRIPT_PATH = prevGs;
     }
   });
 });

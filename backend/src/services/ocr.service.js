@@ -357,6 +357,12 @@ export function __setTesseractRunnerForTests(runner) {
   tesseractRunner = runner || runTesseractOcr;
 }
 const execFileAsync = promisify(execFile);
+let execFileRunner = execFileAsync;
+
+export function __setExecFileRunnerForTests(runner) {
+  execFileRunner = runner || execFileAsync;
+}
+
 const SCANNED_PDF_MIN_TEXT_CHARS = 20;
 const DEFAULT_MAX_SCANNED_PDF_PAGES = 10;
 
@@ -370,7 +376,7 @@ export async function resolveGhostscriptExecutable() {
   const explicit = (process.env.GHOSTSCRIPT_PATH || process.env.GS_PATH || '').trim();
   if (explicit) {
     try {
-      await execFileAsync(explicit, ['--version'], { timeout: 5000 });
+      await execFileRunner(explicit, ['--version'], { timeout: 5000 });
       return explicit;
     } catch (err) {
       throw new Error(
@@ -386,7 +392,7 @@ export async function resolveGhostscriptExecutable() {
 
   for (const candidate of candidates) {
     try {
-      await execFileAsync(candidate, ['--version'], { timeout: 5000 });
+      await execFileRunner(candidate, ['--version'], { timeout: 5000 });
       return candidate;
     } catch {
       // Try next candidate on PATH
@@ -411,7 +417,7 @@ async function renderPdfPagesWithGhostscript(
   const outputPattern = path.join(tempDir, 'page-%03d.png');
 
   try {
-    await execFileAsync(
+    await execFileRunner(
       gsExe,
       [
         '-dSAFER',
@@ -485,12 +491,26 @@ export async function runPdfExtraction(
   try {
     result = await pdfParse(buffer, { pagerender });
   } catch (err) {
+    const rawMsg = String(err?.message || '');
+    const isPasswordProtected =
+      err?.name === 'PasswordException' ||
+      /password|encrypted/i.test(rawMsg);
     logger.error('PDF extraction failed', {
-      error: err.message,
+      error: rawMsg,
+      isPasswordProtected,
     });
-    throw err;
+    if (isPasswordProtected) {
+      throw new Error(
+        'Encrypted or password-protected PDFs are not supported. Please upload an unlocked PDF or image.'
+      );
+    }
+    throw new Error('Corrupted or unreadable PDF document.');
   }
 
+  const effectiveMaxPages = Math.max(
+    1,
+    Math.min(Number(maxPages) || DEFAULT_MAX_SCANNED_PDF_PAGES, 25)
+  );
   const pageCount = Number(result.numpages || pageTexts.length || 0);
   const embeddedPages =
     pageTexts.length > 0
@@ -532,6 +552,9 @@ export async function runPdfExtraction(
       durationMs,
       engine: 'pdf-parse',
       pageCount,
+      pagesProcessed: embeddedPages.length,
+      truncated: false,
+      warnings: [],
       isScannedPdf,
       pages: embeddedPages,
     };
@@ -541,13 +564,13 @@ export async function runPdfExtraction(
   // OCR pipeline (PaddleOCR primary + optional Tesseract fallback) per page.
   logger.info('Scanned/image-only PDF detected — rendering pages for OCR', {
     pageCount,
-    maxPages,
+    maxPages: effectiveMaxPages,
   });
 
   let rendered;
   try {
     throwIfAborted(signal, 'Scanned PDF rendering aborted before launch');
-    rendered = await pdfPageRenderer(pdfPath, maxPages, { signal });
+    rendered = await pdfPageRenderer(pdfPath, effectiveMaxPages, { signal });
   } catch (renderErr) {
     if (signal?.aborted || isAbortError(renderErr)) {
       throw renderErr;
@@ -597,10 +620,27 @@ export async function runPdfExtraction(
     const primaryEngine = [...enginesUsed].join('+') || env.ocrEngine;
     const durationMs = Date.now() - start;
 
+    const totalPages = Math.max(pageCount, ocrPages.length);
+    const truncated = totalPages > ocrPages.length;
+    const warnings = truncated
+      ? [
+          `Scanned PDF has ${totalPages} pages; only the first ${ocrPages.length} pages were processed (limit: ${effectiveMaxPages}). Remaining pages were not processed.`,
+        ]
+      : [];
+
+    if (truncated) {
+      logger.warn('Scanned PDF truncated at maxPages limit', {
+        pageCount: totalPages,
+        pagesProcessed: ocrPages.length,
+        maxPages: effectiveMaxPages,
+      });
+    }
+
     logger.info('Scanned PDF OCR completed', {
       durationMs,
-      pageCount: Math.max(pageCount, ocrPages.length),
+      pageCount: totalPages,
       pagesProcessed: ocrPages.length,
+      truncated,
       engine: primaryEngine,
       confidence: avgConfidence,
     });
@@ -610,7 +650,10 @@ export async function runPdfExtraction(
       confidence: avgConfidence,
       durationMs,
       engine: `${primaryEngine} (scanned-pdf)`,
-      pageCount: Math.max(pageCount, ocrPages.length),
+      pageCount: totalPages,
+      pagesProcessed: ocrPages.length,
+      truncated,
+      warnings,
       isScannedPdf: true,
       pages: ocrPages,
     };
